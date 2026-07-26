@@ -1,0 +1,198 @@
+"""Retriever orchestrator (Architecture §24).
+
+The `retrieve` operation end to end: classify the query, run the chosen strategy
+(sparse / dense / hybrid), fuse with RRF, optionally rerank (class-gated), and
+return a small set of reranked, source-tagged chunks plus a per-stage latency
+breakdown — the §24 output contract.
+
+Before any query it runs the Index Compatibility Guard (§24): a query is only ever
+answered against an index built by the same embedding model and parameters as the
+current Provisioning Plan.
+"""
+
+from __future__ import annotations
+
+import time
+
+from resource_manager.models import ProvisioningPlan
+
+from . import guard, query_pipeline
+from .dense_index import DenseIndex
+from .embedding import Embedder
+from .fusion import reciprocal_rank_fusion
+from .models import RetrievalResult, ScoredChunk, StageLatency
+from .rerank import Reranker
+from .sparse_index import SparseIndex
+from .store import IndexStore
+
+
+class Retriever:
+    def __init__(
+        self,
+        store: IndexStore,
+        plan: ProvisioningPlan,
+        *,
+        embedder: Embedder,
+        rerank_enabled: bool = False,
+        candidates: int = 40,
+        final_k: int = 6,
+        rrf_k: int = 60,
+        hyde_enabled: bool = False,
+        multi_hop_enabled: bool = False,
+        gateway=None,
+    ):
+        self._store = store
+        self._plan = plan
+        self._embedder = embedder
+        self._reranker = Reranker(rerank_enabled)
+        self._candidates = candidates
+        self._final_k = final_k
+        self._rrf_k = rrf_k
+        # Optional strategies (§24). They need the generation model to draft a
+        # hypothetical answer / decompose a question, so they are only live when a
+        # gateway is supplied AND the Phase-8 gate says they won here.
+        self._hyde = hyde_enabled and gateway is not None
+        self._multi_hop = multi_hop_enabled and gateway is not None
+        self._gateway = gateway
+
+        stamp = store.read_stamp()
+        if stamp is None:
+            raise guard.IndexIncompatibleError(
+                f"No index found at {store.dir}. Build one first (ingest).")
+        guard.check(stamp, plan)                 # §24 — block on mismatch
+
+        self._chunks = store.read_chunks()
+        self._dense = DenseIndex(store.dir)
+        self._dense.load()
+        self._sparse = SparseIndex(store.dir)
+        self._sparse.load()
+        self._embedder_loaded = False
+
+    def retrieve(self, query: str, *, k: int | None = None,
+                 _allow_extensions: bool = True) -> RetrievalResult:
+        k = k or self._final_k
+        t_start = time.perf_counter()
+
+        t = time.perf_counter()
+        qtype = query_pipeline.classify(query)
+        strategy = query_pipeline.strategy_for(qtype)
+        classify_ms = _ms(t)
+
+        # --- optional strategies (§24), only when enabled AND measured to win ---
+        # `_allow_extensions` stops the recursion: sub-question retrievals run the
+        # plain path.
+        if _allow_extensions and self._multi_hop and qtype == "complex":
+            return self._retrieve_multi_hop(query, k, t_start)
+
+        embed_query_text = query
+        extension_notes: list[str] = []
+        hyde_ms = 0.0
+        if _allow_extensions and self._hyde and qtype in ("factoid", "complex"):
+            t = time.perf_counter()
+            from .extensions import hyde_expand, hyde_query
+
+            try:
+                hypo = hyde_expand(query, self._gateway)
+                embed_query_text = hyde_query(query, hypo)
+                extension_notes.append("HyDE: retrieved on a drafted hypothetical answer.")
+            except Exception:
+                pass                       # never let an optional strategy break retrieval
+            hyde_ms = _ms(t)
+
+        dense_hits: list[tuple[int, float]] = []
+        sparse_hits: list[tuple[int, float]] = []
+        embed_ms = dense_ms = sparse_ms = 0.0
+
+        want_dense = strategy in ("dense+rerank", "hybrid+rerank", "hybrid")
+        want_sparse = strategy in ("sparse", "hybrid+rerank", "hybrid")
+
+        if want_dense:
+            t = time.perf_counter()
+            self._ensure_embedder()
+            # Embeds the HyDE-expanded text when that strategy is live, else the
+            # raw query. Sparse search always uses the raw query — BM25 wants the
+            # user's real terms, not a generated paraphrase.
+            qvec = self._embedder.embed_query(embed_query_text)
+            embed_ms = _ms(t) + hyde_ms
+            t = time.perf_counter()
+            dense_hits = self._dense.search(qvec, self._candidates)
+            dense_ms = _ms(t)
+
+        if want_sparse:
+            t = time.perf_counter()
+            sparse_hits = self._sparse.search(query, self._candidates)
+            sparse_ms = _ms(t)
+
+        # Fuse (or take the single list) → ordered candidate rows.
+        t = time.perf_counter()
+        dense_rank = {doc: r for r, (doc, _) in enumerate(dense_hits)}
+        sparse_rank = {doc: r for r, (doc, _) in enumerate(sparse_hits)}
+        if want_dense and want_sparse:
+            fused = reciprocal_rank_fusion(
+                [[d for d, _ in dense_hits], [d for d, _ in sparse_hits]], k=self._rrf_k)
+        elif want_dense:
+            fused = [(d, s) for d, s in dense_hits]
+        else:
+            fused = [(d, s) for d, s in sparse_hits]
+        fuse_ms = _ms(t)
+
+        candidates = []
+        for doc_id, score in fused[: self._candidates]:
+            if 0 <= doc_id < len(self._chunks):
+                candidates.append(ScoredChunk(
+                    chunk=self._chunks[doc_id], score=float(score),
+                    dense_rank=dense_rank.get(doc_id),
+                    sparse_rank=sparse_rank.get(doc_id),
+                    fused_score=float(score)))
+
+        # Rerank (class-gated) then truncate to k.
+        t = time.perf_counter()
+        top, did_rerank = self._reranker.rerank(query, candidates, k)
+        rerank_ms = _ms(t)
+        if not did_rerank:
+            top = candidates[:k]
+
+        notes = list(extension_notes)
+        if not did_rerank:
+            notes.append(
+                "Reranking is gated off at this Capability Class (bi-encoder order)."
+                if not self._reranker.enabled else
+                "Reranking is enabled but no cross-encoder is provisioned; "
+                "returning fusion order (§16 bi-encoder-only path).")
+
+        return RetrievalResult(
+            query=query, query_type=qtype, strategy=strategy,
+            chunks=tuple(top), reranked=did_rerank,
+            latency=StageLatency(
+                classify_ms=round(classify_ms, 2), embed_query_ms=round(embed_ms, 2),
+                dense_ms=round(dense_ms, 2), sparse_ms=round(sparse_ms, 2),
+                fuse_ms=round(fuse_ms, 2), rerank_ms=round(rerank_ms, 2),
+                total_ms=round(_ms(t_start), 2)),
+            notes=tuple(notes))
+
+    # ------------------------------------------------------------- multi-hop
+    def _retrieve_multi_hop(self, query: str, k: int, t_start: float) -> RetrievalResult:
+        """Split a complex question, retrieve per sub-question, merge by RRF (§24)."""
+        from .extensions import decompose, merge_multihop
+
+        try:
+            subs = decompose(query, self._gateway)
+        except Exception:
+            subs = [query]
+        # Sub-questions run the PLAIN path (no further expansion/decomposition).
+        results = [self.retrieve(s, k=k, _allow_extensions=False) for s in subs]
+        merged = merge_multihop(results, k=k, rrf_k=self._rrf_k)
+        return RetrievalResult(
+            query=query, query_type="complex", strategy="multi-hop+hybrid",
+            chunks=merged, reranked=any(r.reranked for r in results),
+            latency=StageLatency(total_ms=round(_ms(t_start), 2)),
+            notes=(f"Multi-hop: decomposed into {len(subs)} sub-question(s).",))
+
+    def _ensure_embedder(self) -> None:
+        if not self._embedder_loaded:
+            self._embedder.load()
+            self._embedder_loaded = True
+
+
+def _ms(t0: float) -> float:
+    return (time.perf_counter() - t0) * 1000.0

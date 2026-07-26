@@ -1,0 +1,233 @@
+"""Loopback HTTP API (Architecture §27, §29).
+
+"Bound to the loopback interface only, for editor/IDE integrations;
+authenticated with a locally generated session token to prevent unintended
+cross-process access. It never binds to a public interface."
+
+Both invariants are enforced structurally here:
+
+  * **Loopback only** — the bind host is validated against a loopback allow-list
+    before the socket is created; anything else raises. There is no flag that can
+    expose this server to the network.
+  * **Token auth** — a token is generated per run with ``secrets`` and required on
+    every `/api/*` request (Bearer header or `?token=`), compared with
+    ``secrets.compare_digest``. Unauthenticated requests get 401.
+
+Built on the standard library (``http.server``) — no web framework, nothing new
+to audit, consistent with the project's minimal-dependency design. Streaming uses
+Server-Sent Events over a chunked response.
+
+API contract (§27): submit request (streaming and non-streaming), cancel request,
+query current Session Plan and Capability Class, request re-provision.
+"""
+
+from __future__ import annotations
+
+import json
+import secrets
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from .session import AriaSession, SessionBusyError
+
+# The ONLY hosts this server may bind to. There is deliberately no way to widen
+# this from the CLI — a public bind would violate §27/§29.
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+_UI_FILE = Path(__file__).with_name("ui.html")
+
+
+class LoopbackOnlyError(RuntimeError):
+    """Raised on any attempt to bind the API to a non-loopback interface."""
+
+
+def _check_loopback(host: str) -> None:
+    if host not in _LOOPBACK_HOSTS:
+        raise LoopbackOnlyError(
+            f"Refusing to bind the ARIA API to '{host}'. The local API is "
+            "loopback-only by design (§27, §29); it must never be reachable from "
+            "outside this machine.")
+
+
+class _Handler(BaseHTTPRequestHandler):
+    server_version = "ARIA/1.0"
+    protocol_version = "HTTP/1.1"
+
+    # -------------------------------------------------------------- plumbing
+    def log_message(self, fmt, *args):  # local-only, quiet by default
+        if self.server.verbose:            # type: ignore[attr-defined]
+            sys.stderr.write("[api] " + (fmt % args) + "\n")
+
+    def _authorized(self, query: dict) -> bool:
+        expected = self.server.token                    # type: ignore[attr-defined]
+        header = self.headers.get("Authorization", "")
+        supplied = ""
+        if header.startswith("Bearer "):
+            supplied = header[7:].strip()
+        elif "token" in query:
+            supplied = query["token"][0]
+        return bool(supplied) and secrets.compare_digest(supplied, expected)
+
+    def _send_json(self, obj, status: int = 200) -> None:
+        body = json.dumps(obj).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_json(self) -> dict:
+        length = int(self.headers.get("Content-Length") or 0)
+        if not length:
+            return {}
+        try:
+            return json.loads(self.rfile.read(length).decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return {}
+
+    # ------------------------------------------------------------------ GET
+    def do_GET(self) -> None:
+        parsed = urlparse(self.path)
+        query = parse_qs(parsed.query)
+        path = parsed.path
+
+        if path in ("/", "/index.html"):
+            return self._send_ui()
+        if path == "/api/health":                        # unauthenticated liveness
+            return self._send_json({"ok": True, "service": "aria"})
+        if not self._authorized(query):
+            return self._send_json({"error": "unauthorized: missing or bad token"}, 401)
+        if path == "/api/status":
+            return self._send_json(self.session.status())
+        if path == "/api/history":
+            return self._send_json({"history": [
+                {"user": u, "assistant": a} for u, a in self.session.history]})
+        return self._send_json({"error": f"not found: {path}"}, 404)
+
+    # ----------------------------------------------------------------- POST
+    def do_POST(self) -> None:
+        parsed = urlparse(self.path)
+        query = parse_qs(parsed.query)
+        path = parsed.path
+        if not self._authorized(query):
+            return self._send_json({"error": "unauthorized: missing or bad token"}, 401)
+
+        if path == "/api/ask":
+            payload = self._read_json()
+            q = (payload.get("query") or "").strip()
+            if not q:
+                return self._send_json({"error": "missing 'query'"}, 400)
+            try:
+                return self._send_json(self.session.ask(q))
+            except SessionBusyError as exc:
+                return self._send_json({"error": str(exc)}, 409)
+        if path == "/api/ask/stream":
+            payload = self._read_json()
+            q = (payload.get("query") or "").strip()
+            if not q:
+                return self._send_json({"error": "missing 'query'"}, 400)
+            return self._stream_answer(q)
+        if path == "/api/cancel":
+            self.session.cancel()
+            return self._send_json({"cancelled": True})
+        if path == "/api/reset":
+            self.session.reset()
+            return self._send_json({"reset": True})
+        if path == "/api/reprovision":
+            return self._send_json(self.session.reprovision())
+        return self._send_json({"error": f"not found: {path}"}, 404)
+
+    # -------------------------------------------------------------- streaming
+    def _stream_answer(self, query: str) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        def emit(event: dict) -> None:
+            self.wfile.write(f"data: {json.dumps(event)}\n\n".encode("utf-8"))
+            self.wfile.flush()
+
+        try:
+            for ev in self.session.ask_stream(query):
+                emit(ev)
+        except SessionBusyError as exc:
+            emit({"type": "error", "message": str(exc)})
+        except (BrokenPipeError, ConnectionResetError):
+            self.session.cancel()          # client vanished → stop generating
+            return
+        except Exception as exc:
+            emit({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
+        emit({"type": "done"})
+
+    # -------------------------------------------------------------------- UI
+    def _send_ui(self) -> None:
+        try:
+            body = _UI_FILE.read_bytes()
+        except OSError:
+            return self._send_json({"error": "UI not available"}, 404)
+        # The token is injected so the local UI can call the API without the user
+        # pasting it. It never leaves this machine (loopback-only server).
+        body = body.replace(b"__ARIA_TOKEN__",
+                            self.server.token.encode())      # type: ignore[attr-defined]
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    @property
+    def session(self) -> AriaSession:
+        return self.server.session                        # type: ignore[attr-defined]
+
+
+class _ApiServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, addr, handler, *, session: AriaSession, token: str, verbose: bool):
+        super().__init__(addr, handler)
+        self.session = session
+        self.token = token
+        self.verbose = verbose
+
+
+def serve(
+    session: AriaSession,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    token: str | None = None,
+    verbose: bool = False,
+    open_browser: bool = False,
+) -> None:
+    """Start the loopback API (blocking). Refuses any non-loopback bind."""
+    _check_loopback(host)
+    token = token or secrets.token_urlsafe(24)
+    httpd = _ApiServer((host, port), _Handler, session=session, token=token,
+                       verbose=verbose)
+    url = f"http://{host}:{port}/?token={token}"
+    print(f"[api] ARIA listening on http://{host}:{port} (loopback only)", file=sys.stderr)
+    print(f"[api] token: {token}", file=sys.stderr)
+    print(f"[api] open the UI:  {url}", file=sys.stderr)
+    if open_browser:
+        threading.Timer(0.5, lambda: _open(url)).start()
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\n[api] shutting down.", file=sys.stderr)
+    finally:
+        httpd.server_close()
+        session.close()
+
+
+def _open(url: str) -> None:
+    try:
+        import webbrowser
+
+        webbrowser.open(url)
+    except Exception:
+        pass

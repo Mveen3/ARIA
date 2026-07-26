@@ -1,0 +1,70 @@
+# ARIA — Conda environment specification.
+#
+# This is the primary, tracked dependency manifest for the project (per the
+# team convention of managing everything through Conda). Create or update the
+# environment with:
+#
+#     conda env create -f environment.yml      # first time
+#     conda env update -f environment.yml      # after this file changes
+#     conda activate aria
+#
+# Phase 1 (Hardware Profiler) is intentionally lean. Later phases (inference,
+# retrieval, agent) will add their heavier dependencies here as they land.
+name: aria
+
+channels:
+  - conda-forge
+
+dependencies:
+  - python=3.11
+
+  # --- Phase 1 runtime -------------------------------------------------------
+  - psutil>=5.9        # portable CPU / RAM / disk / swap facts (required)
+  - numpy>=1.23        # optional for Phase 1: upgrades the memory-bandwidth
+                       # probe to a STREAM triad. Used heavily by later phases
+                       # (embeddings, dense index), so it lives here.
+
+  # --- Phase 5: Knowledge & Retrieval ---------------------------------------
+  - pypdf>=4           # PDF text extraction (prose extractor). Embeddings run
+                       # through the Phase-4 llama.cpp backend — no torch.
+
+  # --- Phase 4: Inference backend -------------------------------------------
+  # The mandatory GGUF backend (llama.cpp). Installed as a CPU-only prebuilt
+  # wheel from the project's CPU index — deliberately NOT the conda-forge build,
+  # which pulls a CUDA/Vulkan variant we don't want on the CPU-first path. A
+  # Vulkan/iGPU build is installed on purpose when the iGPU path is enabled.
+  - pip
+  - pytest>=7          # runs the smoke tests in tests/
+  - pip:
+      - --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
+      - llama-cpp-python>=0.3
+
+  # --- Phase 8 (optional): iGPU acceleration via Vulkan ----------------------
+  # The CPU wheel above is the portable default. On a host whose integrated GPU
+  # measurably beats the CPU (`python cli.py tune` decides), replace it with a
+  # Vulkan build. Everything needed comes from conda — no system packages:
+  #
+  #   conda create -n aria-vkbuild -c conda-forge python=3.11 pip cmake ninja \
+  #       shaderc spirv-headers spirv-tools vulkan-loader
+  #   # conda-forge's vulkan-headers is too old for current llama.cpp, so use
+  #   # the official Khronos headers matching your loader:
+  #   curl -sL https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.313.tar.gz | tar xz -C /tmp
+  #   VK=$CONDA_PREFIX_BASE/envs/aria-vkbuild; HDR=/tmp/Vulkan-Headers-1.4.313
+  #   mkdir -p /tmp/vkinc && ln -sf $VK/include/spirv /tmp/vkinc/spirv
+  #   CMAKE_BUILD_PARALLEL_LEVEL=3 FORCE_CMAKE=1 \
+  #   CMAKE_ARGS="-DGGML_VULKAN=ON -DVulkan_INCLUDE_DIR=$HDR/include \
+  #     -DVulkan_LIBRARY=$VK/lib/libvulkan.so -DCMAKE_PREFIX_PATH=$VK \
+  #     -DSPIRV-Headers_DIR=$VK/share/cmake/SPIRV-Headers -DCMAKE_CXX_FLAGS=-I/tmp/vkinc" \
+  #     $VK/bin/pip wheel llama-cpp-python==0.3.34 --no-binary llama-cpp-python -w /tmp/vkwheel --no-deps
+  #   pip install /tmp/vkwheel/*.whl --force-reinstall --no-deps
+  #
+  # Cap build parallelism (RAM), and revert with the CPU wheel above if it loses.
+  #
+  # A wheel already built for THIS machine is cached at:
+  #     ~/.cache/aria/wheels/llama_cpp_python-*-linux_x86_64.whl
+  # Reinstall it without rebuilding:
+  #     pip install ~/.cache/aria/wheels/llama_cpp_python-*.whl --force-reinstall --no-deps
+
+  # Install ARIA itself (editable) so the `aria-*` console commands work.
+  # Run this once after activating the env, from the project root:
+  #     pip install -e .

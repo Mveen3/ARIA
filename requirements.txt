@@ -1,0 +1,9 @@
+# ARIA Phase 1 — Hardware Profiler runtime dependencies (pip fallback).
+#
+# The PRIMARY, tracked dependency manifest for this project is `environment.yml`
+# (Conda). This file exists only as a pip fallback for environments without
+# Conda; prefer:  conda env create -f environment.yml
+#
+# Deliberately minimal. Everything else is Python standard library.
+psutil>=5.9
+numpy>=1.23   # optional for the profiler (upgrades the bandwidth probe); used by later phases

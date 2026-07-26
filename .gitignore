@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.venv/
+venv/
+
+# ARIA local data (models, indices, logs) — never committed
+data/
+
+# Agent sandbox workspace (Phase 6) — scratch, never committed
+workspace/
+
+# Generated CLI outputs (profiles, calibration records, plans)
+*profile*.json
+*calibration*.json
+*session_plan*.json
+
+# Reference Material
+Ref_Matarials/

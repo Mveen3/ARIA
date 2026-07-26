@@ -1,0 +1,152 @@
+"""Phase 3 smoke tests — Resource Manager plan contracts & invariants.
+
+Hardware-agnostic checks of the acceptance-relevant properties (Architecture
+§13–§17, §33):
+
+  * plans are immutable and JSON-serializable,
+  * the fractional memory math obeys §14 (reserve floor, B = min(...), split),
+  * the Session Plan never mutates the pinned Provisioning Plan (§13 invariant),
+  * the degradation ladder is driven by memory fit and reaches minimal / stop (§16),
+  * the memory watchdog escalates in the right order (§17),
+  * no core absolute memory constant leaks (budgets scale with detected RAM).
+
+The calibration used here skips the sustained-load probe (fast, no CPU pegging).
+Provisioning persistence is exercised with ``persist=False`` to avoid touching
+the real cache during tests.
+
+Run:  python -m pytest tests/ -q
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from calibration import calibrate_host
+from profiler import profile_host
+from resource_manager.config import default_config
+from resource_manager.degradation import CannotFitError
+from resource_manager.memory import resolve_budget
+from resource_manager.models import SessionPlan
+from resource_manager.planner import plan_session
+from resource_manager.watchdog import (
+    MemoryWatchdog,
+    WatchdogAction,
+)
+
+GIB = 1024 ** 3
+
+# Compute the profile + calibration once (probes are the slow part).
+_PROFILE = profile_host(run_bandwidth_probe=False)
+_RECORD = calibrate_host(profile=_PROFILE, run_sustained_load=False, use_cache=False)
+
+
+def _plan(available_gib: float | None = None) -> SessionPlan:
+    override = int(available_gib * GIB) if available_gib is not None else None
+    return plan_session(
+        profile=_PROFILE, record=_RECORD,
+        available_bytes_override=override, persist_provisioning=False,
+    )
+
+
+def test_plan_is_frozen_and_json():
+    plan = _plan()
+    try:
+        plan.thread_count = 999  # type: ignore[misc]
+    except dataclasses.FrozenInstanceError:
+        pass
+    else:
+        raise AssertionError("SessionPlan must be immutable (frozen).")
+    json.dumps(plan.to_dict())  # must be serializable
+
+
+def test_fractional_math_obeys_spec():
+    config = default_config()
+    # Force a known available figure so the assertions are exact.
+    budget = resolve_budget(_PROFILE, config, available_bytes_override=8 * GIB)
+    ram_total = _PROFILE.memory.total_bytes
+    reserve = max(config.reserve_floor_bytes, int(config.reserve_pct * ram_total))
+    assert budget.reserve_bytes == reserve
+    assert budget.assistant_budget_bytes == min(8 * GIB, ram_total - reserve)
+    # Component split sums to ~B (fractions sum to 1.0).
+    parts = (budget.generation_bytes + budget.kv_cache_bytes + budget.encoder_bytes
+             + budget.retrieval_cache_bytes + budget.orchestrator_bytes)
+    assert abs(parts - budget.assistant_budget_bytes) <= 5  # rounding only
+
+
+def test_budgets_scale_with_ram_no_absolute_constant():
+    """Doubling detected RAM should ~double the generation budget (fractional, §33.2)."""
+    config = default_config()
+    small = resolve_budget(_PROFILE, config, available_bytes_override=4 * GIB)
+    large = resolve_budget(_PROFILE, config, available_bytes_override=12 * GIB)
+    assert large.generation_bytes > small.generation_bytes
+
+
+def test_session_does_not_mutate_provisioning():
+    """§13 invariant: the session's assumed provisioning version is stable and the
+    session carries no field that could rewrite pinned parameters."""
+    plan = _plan()
+    assert plan.provisioning_plan_version.startswith("prov-")
+    # SessionPlan has no embedding/chunking/tokenizer fields at all.
+    session_fields = {f.name for f in dataclasses.fields(SessionPlan)}
+    for pinned in ("embedding_model_id", "chunk_prose_tokens", "index_schema_version"):
+        assert pinned not in session_fields
+
+
+def test_degradation_drops_tier_under_pressure():
+    normal = _plan()
+    squeezed = _plan(available_gib=1.5)
+    order = [t.tier for t in _RECORD.tier_estimates]
+    assert order.index(squeezed.generation.tier) <= order.index(normal.generation.tier)
+
+
+def test_minimal_mode_stops_when_nothing_fits():
+    """§16: if even minimal mode can't fit, stop and report rather than swap."""
+    try:
+        _plan(available_gib=0.4)
+    except CannotFitError:
+        return
+    raise AssertionError("Expected CannotFitError when nothing fits.")
+
+
+def test_watchdog_escalates_in_order():
+    config = default_config()
+    budget = resolve_budget(_PROFILE, config, available_bytes_override=8 * GIB)
+    wd = MemoryWatchdog(budget)
+    b = budget.assistant_budget_bytes
+    # Healthy free memory → no action. Use the baseline so the drop rule doesn't fire.
+    assert wd.assess(int(0.9 * b)).action == WatchdogAction.NONE
+    # Progressively less free memory escalates. Fresh watchdogs so the
+    # "available dropped since planning" rule doesn't dominate.
+    def action_at(frac):
+        w = MemoryWatchdog(dataclasses.replace(budget, ram_available_bytes=int(frac * b)))
+        return w.assess(int(frac * b)).action
+    assert action_at(0.15) == WatchdogAction.TRIM_CONTEXT
+    assert action_at(0.10) == WatchdogAction.EVICT_KV
+    assert action_at(0.05) == WatchdogAction.ABORT_TURN
+    assert action_at(0.02) == WatchdogAction.REPLAN
+
+
+def test_watchdog_replans_on_large_available_drop():
+    config = default_config()
+    budget = resolve_budget(_PROFILE, config, available_bytes_override=8 * GIB)
+    wd = MemoryWatchdog(budget)  # baseline available = 8 GiB
+    # A 3 GiB drop (>25%) triggers a re-plan even though absolute free is fine.
+    assert wd.assess(int(5 * GIB)).action == WatchdogAction.REPLAN
+
+
+if __name__ == "__main__":
+    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    failures = 0
+    for fn in fns:
+        try:
+            fn()
+            print(f"PASS  {fn.__name__}")
+        except AssertionError as exc:
+            failures += 1
+            print(f"FAIL  {fn.__name__}: {exc}")
+    raise SystemExit(1 if failures else 0)
