@@ -35,6 +35,24 @@ _SERVE_HELP = "Start the loopback HTTP API + local web UI (Phase 7)."
 _TUNE_HELP = "Benchmark the optional extensions on THIS host and enable only what wins (Phase 8)."
 
 
+def _positive(kind: type, what: str):
+    """argparse type that rejects non-positive values.
+
+    Nonsense values used to sail through and be silently clamped deep in a probe
+    or a slice, producing a confident-looking result for a request that never
+    made sense — `--duration -5` still reported a 1s measurement.
+    """
+    def parse(raw: str):
+        try:
+            value = kind(raw)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"{what} must be a number, got {raw!r}") from None
+        if value <= 0:
+            raise argparse.ArgumentTypeError(f"{what} must be greater than 0, got {raw}")
+        return value
+    return parse
+
+
 # --------------------------------------------------------------------------- #
 # profile subcommand                                                          #
 # --------------------------------------------------------------------------- #
@@ -72,7 +90,8 @@ def _add_calibrate_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--json", action="store_true",
                    help="Emit the calibration record as JSON instead of text.")
     p.add_argument("-o", "--output", metavar="FILE", help="Write output to FILE.")
-    p.add_argument("--duration", type=float, default=30.0, metavar="SECONDS",
+    p.add_argument("--duration", type=_positive(float, "--duration"), default=30.0,
+                   metavar="SECONDS",
                    help="Sustained-load probe duration (default 30; try 60 for a firmer read).")
     p.add_argument("--no-sustained", action="store_true",
                    help="Skip the all-core sustained-load probe (no CPU pegging).")
@@ -175,9 +194,37 @@ def _add_provision_args(p: argparse.ArgumentParser) -> None:
                    help="Override the tier to provision (default: what the Resource Manager selects).")
 
 
+def _provision_hint(tier: str | None) -> str:
+    """The exact command that provisions `tier`.
+
+    The tier is always named: the Resource Manager picks it from *live* free RAM,
+    so a bare `provision` run minutes later can legitimately choose a different
+    tier than the one that just failed to load — which would leave the user
+    re-running a command that never fixes anything.
+    """
+    suffix = f" --tier {tier}" if tier else ""
+    return f"Run:  python cli.py provision{suffix}"
+
+
+def _planned_tier() -> str | None:
+    """The tier the Resource Manager would pick right now, or None if unknowable.
+
+    Used only to make an error message actionable, so any failure here is not
+    worth surfacing — the hint just falls back to the untiered command.
+    """
+    try:
+        from calibration import calibrate_host
+        from profiler import profile_host
+        profile = profile_host(run_bandwidth_probe=False)
+        record = calibrate_host(profile=profile, run_sustained_load=False)
+        return _selected_tier(profile, record)
+    except Exception:
+        return None
+
+
 def cmd_provision(args: argparse.Namespace) -> int:
     from calibration import calibrate_host
-    from inference.registry import IntegrityError, ModelRegistry
+    from inference.registry import IntegrityError, ModelRegistry, NotProvisionedError
     from profiler import profile_host
 
     registry = ModelRegistry()
@@ -193,13 +240,17 @@ def cmd_provision(args: argparse.Namespace) -> int:
     except IntegrityError as exc:
         print(f"Integrity check failed:\n{exc}", file=sys.stderr)
         return 2
+    except NotProvisionedError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     print(f"Provisioned and verified: {path}")
     return 0
 
 
 def _add_generate_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("prompt", nargs="+", help="The user prompt to answer.")
-    p.add_argument("--max-tokens", type=int, default=256, help="Max tokens to generate.")
+    p.add_argument("--max-tokens", type=_positive(int, "--max-tokens"), default=256,
+                   help="Max tokens to generate.")
     p.add_argument("--system", default=None, help="Override the system prompt.")
 
 
@@ -222,7 +273,7 @@ def cmd_generate(args: argparse.Namespace) -> int:
     try:
         engine.load()
     except NotProvisionedError as exc:
-        print(f"{exc}\nRun:  python cli.py provision", file=sys.stderr)
+        print(f"{exc}\n{_provision_hint(plan.generation.tier)}", file=sys.stderr)
         return 2
 
     prompt = " ".join(args.prompt)
@@ -244,7 +295,7 @@ def cmd_generate(args: argparse.Namespace) -> int:
 
 
 def _add_recalibrate_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--max-tokens", type=int, default=96,
+    p.add_argument("--max-tokens", type=_positive(int, "--max-tokens"), default=96,
                    help="Tokens to generate while measuring (default 96).")
 
 
@@ -266,7 +317,7 @@ def cmd_recalibrate(args: argparse.Namespace) -> int:
     try:
         engine.load()
     except NotProvisionedError as exc:
-        print(f"{exc}\nRun:  python cli.py provision", file=sys.stderr)
+        print(f"{exc}\n{_provision_hint(tier)}", file=sys.stderr)
         return 2
 
     print(f"[recalibrate] measuring real decode/prefill for tier {tier}…", file=sys.stderr)
@@ -295,6 +346,8 @@ def _add_index_args(p: argparse.ArgumentParser) -> None:
 
 
 def cmd_index(args: argparse.Namespace) -> int:
+    import os
+
     from calibration import calibrate_host
     from inference.registry import ModelRegistry
     from profiler import profile_host
@@ -302,6 +355,14 @@ def cmd_index(args: argparse.Namespace) -> int:
     from retrieval.embedding import Embedder
     from retrieval.ingest import ingest_paths
     from retrieval.store import IndexStore
+
+    # Catch mistyped paths here. Ingest treats an unreadable path as "no content",
+    # so a typo would otherwise write a valid-but-empty index and exit 0 — the
+    # failure only surfaces much later, as a search that matches nothing.
+    missing = [p for p in args.paths if not os.path.exists(p)]
+    if missing:
+        print("No such path(s): " + ", ".join(missing), file=sys.stderr)
+        return 2
 
     profile = profile_host()
     record = calibrate_host(profile=profile, run_sustained_load=False)
@@ -332,7 +393,8 @@ def cmd_index(args: argparse.Namespace) -> int:
 def _add_search_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("query", nargs="+", help="The search query.")
     p.add_argument("--name", default="default", help="Index name (default: 'default').")
-    p.add_argument("-k", "--top-k", type=int, default=6, help="Number of chunks to return.")
+    p.add_argument("-k", "--top-k", type=_positive(int, "--top-k"), default=6,
+                   help="Number of chunks to return.")
     p.add_argument("--json", action="store_true", help="Emit results as JSON.")
 
 
@@ -379,7 +441,8 @@ def _add_agent_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("query", nargs="+", help="What to ask the agent.")
     p.add_argument("--index", default="aria", help="Knowledge-base index name for `retrieve`.")
     p.add_argument("--workspace", default="workspace", help="Sandbox workspace (writable).")
-    p.add_argument("--max-steps", type=int, default=6, help="Max reason-act steps per turn.")
+    p.add_argument("--max-steps", type=_positive(int, "--max-steps"), default=6,
+                   help="Max reason-act steps per turn.")
     p.add_argument("--no-exec", action="store_true",
                    help="Disable sandboxed run_code/run_shell (they are on by default here).")
     p.add_argument("--no-write", action="store_true", help="Disable write_file.")
@@ -420,7 +483,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
     try:
         engine.load()
     except NotProvisionedError as exc:
-        print(f"{exc}\nRun:  python cli.py provision", file=sys.stderr)
+        print(f"{exc}\n{_provision_hint(session.generation.tier)}", file=sys.stderr)
         return 2
 
     # Wire retrieval (Phase 5) if an index exists.
@@ -515,7 +578,8 @@ def _fmt_args(args: dict) -> str:
 def _add_session_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--index", default="aria", help="Knowledge-base index name.")
     p.add_argument("--workspace", default="workspace", help="Sandbox workspace.")
-    p.add_argument("--max-steps", type=int, default=6, help="Max reason-act steps per turn.")
+    p.add_argument("--max-steps", type=_positive(int, "--max-steps"), default=6,
+                   help="Max reason-act steps per turn.")
     p.add_argument("--no-exec", action="store_true", help="Disable sandboxed code execution.")
     p.add_argument("--no-write", action="store_true", help="Disable write_file.")
     p.add_argument("--no-ground", action="store_true", help="Disable automatic retrieval.")
@@ -550,7 +614,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
     try:
         session = _build_session(args)
     except NotProvisionedError as exc:
-        print(f"{exc}\nRun:  python cli.py provision", file=sys.stderr)
+        print(f"{exc}\n{_provision_hint(_planned_tier())}", file=sys.stderr)
         return 2
     if session is None:
         return 2
@@ -559,7 +623,8 @@ def cmd_chat(args: argparse.Namespace) -> int:
 
 def _add_serve_args(p: argparse.ArgumentParser) -> None:
     _add_session_args(p)
-    p.add_argument("--port", type=int, default=8765, help="Loopback port (default 8765).")
+    p.add_argument("--port", type=_positive(int, "--port"), default=8765,
+                   help="Loopback port (default 8765).")
     p.add_argument("--host", default="127.0.0.1",
                    help="Bind host — loopback addresses only; anything else is refused.")
     p.add_argument("--token", help="Use a fixed API token instead of generating one.")
@@ -574,7 +639,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     try:
         session = _build_session(args)
     except NotProvisionedError as exc:
-        print(f"{exc}\nRun:  python cli.py provision", file=sys.stderr)
+        print(f"{exc}\n{_provision_hint(_planned_tier())}", file=sys.stderr)
         return 2
     if session is None:
         return 2
@@ -709,9 +774,15 @@ def _default_to_profile(argv: list[str]) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from retrieval.store import InvalidIndexNameError
+
     argv = list(sys.argv[1:] if argv is None else argv)
     args = build_parser().parse_args(_default_to_profile(argv))
-    return args.func(args)
+    try:
+        return args.func(args)
+    except InvalidIndexNameError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
 
 
 def profile_main(argv: list[str] | None = None) -> int:

@@ -84,7 +84,19 @@ def module_installed(module: str) -> tuple[bool, str]:
         spec = None
     if spec is None:
         return False, ""
-    # Try common distribution names for a version string.
+    # Ask the installed metadata which distribution actually ships this module.
+    # Guessing from the module name alone misses the common case where the two
+    # differ (llama_cpp ships in llama-cpp-python), which silently reported a
+    # correctly-detected backend as version "unknown".
+    try:
+        for dist in md.packages_distributions().get(module, ()):
+            try:
+                return True, md.version(dist)
+            except md.PackageNotFoundError:
+                continue
+    except Exception:       # pragma: no cover - metadata can be malformed
+        pass
+    # Fall back to the name-based guesses, then the module's own attribute.
     for dist in (module, module.replace("_", "-")):
         try:
             return True, md.version(dist)

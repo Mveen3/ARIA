@@ -67,12 +67,29 @@ def _storage_class(device: str, fstype: str) -> str:
 
 
 def detect_disk(path: str | None = None) -> DiskInfo:
-    target = path or os.getcwd()
+    requested = path or os.getcwd()
+    # A path that does not exist yet has no usage to report. Walk up to the
+    # nearest existing ancestor and describe *that* volume, saying so — the old
+    # behaviour returned free_bytes=0 with an empty note, which reads exactly
+    # like a genuinely full disk.
+    target = requested
+    fallback_note = ""
+    if not os.path.exists(target):
+        probe = os.path.abspath(target)
+        while probe != os.path.dirname(probe) and not os.path.exists(probe):
+            probe = os.path.dirname(probe)
+        if os.path.exists(probe):
+            fallback_note = (f"Path '{requested}' does not exist; reporting the "
+                             f"volume that holds '{probe}'.")
+            target = probe
+
     try:
         usage = psutil.disk_usage(target)
         free = usage.free
     except Exception:
         free = 0
+        fallback_note = (fallback_note + " " if fallback_note else "") + \
+            f"Disk usage for '{requested}' could not be read; free space unknown."
 
     device, fstype = _device_for_path(target)
     storage = _storage_class(device, fstype)
@@ -86,6 +103,9 @@ def detect_disk(path: str | None = None) -> DiskInfo:
         note = "Rotational disk: memory-mapped random reads will be slow; SSD recommended."
     elif storage == "unknown":
         note = "Storage class could not be determined; assuming mmap-viable."
+
+    if fallback_note:
+        note = f"{fallback_note} {note}".strip()
 
     return DiskInfo(
         path=target,

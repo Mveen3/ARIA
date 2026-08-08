@@ -12,6 +12,12 @@ Both invariants are enforced structurally here:
   * **Token auth** — a token is generated per run with ``secrets`` and required on
     every `/api/*` request (Bearer header or `?token=`), compared with
     ``secrets.compare_digest``. Unauthenticated requests get 401.
+  * **Host allow-list** — every request's ``Host`` header must itself name a
+    loopback address. Binding to loopback is not sufficient on its own: a browser
+    on this machine will happily connect to a hostname an attacker has rebound to
+    127.0.0.1 (DNS rebinding), and the UI route hands out the session token
+    without auth so the local UI can bootstrap itself. Validating ``Host`` is what
+    keeps that token reachable only from a genuinely local origin.
 
 Built on the standard library (``http.server``) — no web framework, nothing new
 to audit, consistent with the project's minimal-dependency design. Streaming uses
@@ -52,6 +58,24 @@ def _check_loopback(host: str) -> None:
             "outside this machine.")
 
 
+def _host_header_is_local(raw: str) -> bool:
+    """True if a request's ``Host`` header names a loopback address.
+
+    Anti-DNS-rebinding: a hostname the attacker controls can resolve to
+    127.0.0.1, letting a page they serve talk to this server as same-origin.
+    Only the names in the loopback allow-list are accepted; the port is ignored.
+    A missing Host header is rejected — every HTTP/1.1 client sends one.
+    """
+    if not raw:
+        return False
+    host = raw.strip()
+    if host.startswith("["):                      # bracketed IPv6, e.g. [::1]:8765
+        host = host[1:].split("]", 1)[0]
+    elif host.count(":") == 1:                    # host:port
+        host = host.split(":", 1)[0]
+    return host in _LOOPBACK_HOSTS
+
+
 class _Handler(BaseHTTPRequestHandler):
     server_version = "ARIA/1.0"
     protocol_version = "HTTP/1.1"
@@ -88,8 +112,19 @@ class _Handler(BaseHTTPRequestHandler):
         except (json.JSONDecodeError, UnicodeDecodeError):
             return {}
 
+    def _local_origin(self) -> bool:
+        """Reject requests whose Host header is not a loopback name (403)."""
+        if _host_header_is_local(self.headers.get("Host", "")):
+            return True
+        self._send_json(
+            {"error": "forbidden: this API only accepts requests addressed to "
+                      "localhost (see §27, §29)"}, 403)
+        return False
+
     # ------------------------------------------------------------------ GET
     def do_GET(self) -> None:
+        if not self._local_origin():
+            return
         parsed = urlparse(self.path)
         query = parse_qs(parsed.query)
         path = parsed.path
@@ -109,6 +144,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     # ----------------------------------------------------------------- POST
     def do_POST(self) -> None:
+        if not self._local_origin():
+            return
         parsed = urlparse(self.path)
         query = parse_qs(parsed.query)
         path = parsed.path

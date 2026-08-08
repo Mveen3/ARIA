@@ -9,6 +9,7 @@ stamp the Compatibility Guard checks.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from .models import Chunk, IndexStamp
@@ -18,10 +19,28 @@ _META = "chunks.jsonl"
 _FINGERPRINTS = "fingerprints.json"
 _STAMP = "stamp.json"
 
+# An index name is a single directory component under INDEX_ROOT, never a path.
+# Without this, a name like "../../x" would place (and later delete) index files
+# anywhere on disk — the name reaches the store straight from the CLI.
+_VALID_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+class InvalidIndexNameError(ValueError):
+    """Raised when an index name is not a single, safe directory component."""
+
+
+def validate_index_name(name: str) -> str:
+    """Return `name` if it is a safe single path component, else raise."""
+    if not _VALID_NAME.match(name or "") or name in (".", ".."):
+        raise InvalidIndexNameError(
+            f"Invalid index name {name!r}. Use letters, digits, dot, dash or "
+            "underscore only — an index name is a directory name, not a path.")
+    return name
+
 
 class IndexStore:
     def __init__(self, name: str = "default"):
-        self.dir = INDEX_ROOT / name
+        self.dir = INDEX_ROOT / validate_index_name(name)
 
     def exists(self) -> bool:
         return (self.dir / _STAMP).exists()

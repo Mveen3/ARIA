@@ -22,7 +22,12 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from .manifest import ManifestEntry, entry_for_embedding, entry_for_tier
+from .manifest import (
+    GENERATION_MODELS,
+    ManifestEntry,
+    entry_for_embedding,
+    entry_for_tier,
+)
 
 MODELS_DIR = Path("data") / "models"
 _CHUNK = 1024 * 1024  # 1 MiB streaming chunks
@@ -66,7 +71,9 @@ class ModelRegistry:
         """Provision a generation tier (see :meth:`_provision_entry`)."""
         entry = entry_for_tier(tier)
         if entry is None:
-            raise NotProvisionedError(f"No manifest entry for tier '{tier}'.")
+            known = ", ".join(GENERATION_MODELS)
+            raise NotProvisionedError(
+                f"No manifest entry for tier '{tier}'. Known tiers: {known}.")
         return self._provision_entry(entry, progress=progress)
 
     def provision_embedding(self, model_id: str, *, progress: bool = True) -> Path:

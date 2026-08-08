@@ -64,7 +64,7 @@ def _upgrade_npu_usability(npu: NPUInfo, npu_ep_available: bool) -> NPUInfo:
     )
 
 
-def _collect_warnings(profile_parts) -> tuple[str, ...]:
+def _collect_warnings(profile_parts, *, bandwidth_probe_run: bool = True) -> tuple[str, ...]:
     cpu, memory, igpu, npu, disk, backends, usable_targets, class_label = profile_parts
     warnings: list[str] = []
 
@@ -85,7 +85,14 @@ def _collect_warnings(profile_parts) -> tuple[str, ...]:
             "start here (§5); the Profiler still reports the facts."
         )
     if not memory.bandwidth.measured:
-        warnings.append("Memory bandwidth could not be measured on this host.")
+        # Distinguish "you asked us not to" from "we tried and failed" — the
+        # latter is a real host limitation worth acting on, the former is not.
+        warnings.append(
+            "Memory bandwidth was not probed (--no-bandwidth); the "
+            "bandwidth-dependent parts of the profile are unpopulated."
+            if not bandwidth_probe_run else
+            "Memory bandwidth could not be measured on this host."
+        )
     elif memory.bandwidth.confidence == "low":
         warnings.append(
             "Memory-bandwidth probe ran on small buffers (constrained RAM); "
@@ -141,7 +148,8 @@ def profile_host(
     class_label, class_rationale = classify(cpu, memory)
 
     warnings = _collect_warnings(
-        (cpu, memory, integrated_gpu, npu, disk, backends, usable_targets, class_label)
+        (cpu, memory, integrated_gpu, npu, disk, backends, usable_targets, class_label),
+        bandwidth_probe_run=run_bandwidth_probe,
     )
 
     return CapabilityProfile(
