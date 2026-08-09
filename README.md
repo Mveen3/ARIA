@@ -1,10 +1,14 @@
-# ARIA
+# ARIA — Adaptive Resource Aware Inference Assistant
 
-**A local assistant that knows your machine.**
+**A privacy-first local assistant that knows your machine.**
 
-ARIA runs entirely on your own hardware. It reads your files, inspects live
-system state, runs commands and searches the web — and asks before it changes
-anything.
+ARIA runs entirely on your own hardware. Inference is local: the model is a
+GGUF file on your disk, executed in-process by llama.cpp. There is no
+third-party cloud API, no API key and no account — your files, your live system
+state and your conversations are never sent to an inference provider.
+
+It reads your files, inspects live system state, runs commands and searches the
+web — and asks before it changes anything.
 
 Ask it *"why is my fan running at full speed?"*, *"where did I write the notes
 about the deployment?"*, *"what did apt install yesterday?"* or *"fix the
@@ -378,11 +382,21 @@ indexing are reused.
 
 ## Privacy
 
-Everything runs locally: the model, the index, the conversation. Two things
-leave the machine, both only when you ask for them — model downloads during
-setup (from Hugging Face, verified against pinned SHA-256 hashes), and web
-searches when the assistant looks something up. A search sends the query and
-nothing else: no file contents, no conversation history.
+Privacy is the point of the project, not a setting in it. Everything runs
+locally: the model, the index, the conversation. No third-party cloud API is
+used for inference or embedding, so there is no provider that could log a
+prompt, and nothing to configure wrongly.
+
+Exactly two things leave the machine, both only when you ask for them:
+
+- **Model downloads during setup** — from Hugging Face, verified against pinned
+  SHA-256 hashes, then never contacted again.
+- **Web searches**, when the assistant looks something up. A search sends the
+  query and nothing else: no file contents, no system state, no conversation
+  history. It behaves like typing that query into a search box yourself.
+
+Answering from your files never involves the network — retrieval, embedding and
+generation all happen on this machine.
 
 ## Development
 

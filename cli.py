@@ -1,4 +1,6 @@
-"""ARIA — an assistant for this machine.
+"""ARIA — the Adaptive Resource-aware Inference Assistant.
+
+An assistant for this machine.
 
 Two commands, in the order you use them:
 
@@ -165,7 +167,8 @@ def _report_refresh(console: Console, refresh: dict) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="aria",
-        description="ARIA — a local assistant that knows this machine.")
+        description="ARIA — the Adaptive Resource-aware Inference Assistant. "
+                    "A local assistant that knows this machine.")
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="Show the detail behind each step.")
     sub = parser.add_subparsers(dest="command")

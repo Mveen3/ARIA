@@ -1,10 +1,37 @@
 # ARIA — Architecture
 
-ARIA is a local assistant scoped to a single machine. It is built around one
-idea: **measure the machine, then use all of it.** Every consequential decision
-— which device runs the model, which model, how long a context, which optional
+ARIA — the *Adaptive Resource Aware Inference Assistant* — is a local assistant
+scoped to a single machine. Two commitments shape every decision in this
+document, and the name states the second.
+
+**Privacy first.** There is no third-party cloud API anywhere in the system. The
+model is a GGUF file on disk, executed in-process by llama.cpp; embeddings are
+computed by the same runtime. No API key, no account, no inference provider to
+trust. Your files, live system state and conversations are read on the machine
+that owns them and never leave it. This is an architectural constraint, not a
+configuration flag: no code path sends a prompt, a document or an embedding to a
+remote service, because the tree contains no inference-provider client to call.
+That is a stronger guarantee than a privacy setting that merely defaults to on.
+The one outbound HTTP client in the system (`orchestration/web_tools.py`) talks
+only to search engines, and only with a query string.
+
+**Measure the machine, then use all of it.** Every consequential decision —
+which device runs the model, which model, how long a context, which optional
 features — comes from a measurement taken on this hardware rather than a default
 chosen for an average laptop.
+
+The two are causally linked, and that link explains most of what follows.
+Privacy forces the model to fit in local memory on whatever hardware the user
+happens to own, which is the hard part: a cloud assistant can assume a fixed,
+generous machine, while this one must run acceptably on a 4 GiB laptop GPU *and*
+on a 32 GiB workstation. A privacy guarantee that produced an unusably slow
+assistant would be abandoned within a week, so the resource engineering
+described below is what makes the privacy guarantee survivable in daily use.
+
+Only two flows cross the network, both user-initiated: model downloads during
+setup (Hugging Face, pinned SHA-256 — §8, *Model registry*) and web search as an
+explicit tool (§11), which sends the query alone — never file contents, system
+state or history.
 
 This document describes the system as it is. It assumes you have read the
 [README](../README.md) and want the engineering underneath.

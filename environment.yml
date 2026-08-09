@@ -1,4 +1,5 @@
-# ARIA — the only dependency manifest for this project.
+# ARIA — the Adaptive Resource-aware Inference Assistant.
+# The only dependency manifest for this project.
 #
 #     conda env create -f environment.yml
 #     conda activate aria
