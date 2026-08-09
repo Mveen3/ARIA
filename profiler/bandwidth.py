@@ -99,7 +99,7 @@ def _time_numpy_triad(size: int) -> float | None:
     exactly as the memcpy path does.
     """
     try:
-        import numpy as np  # noqa: PLC0415
+        import numpy as np
     except Exception:
         return None
     try:

@@ -35,7 +35,7 @@ class _Entry:
 class PrefixKVCache:
     def __init__(self, capacity_bytes: int):
         self._capacity = max(0, capacity_bytes)
-        self._entries: "OrderedDict[str, _Entry]" = OrderedDict()
+        self._entries: OrderedDict[str, _Entry] = OrderedDict()
         self._bytes = 0
         self.hits = 0
         self.misses = 0

@@ -1,21 +1,21 @@
-"""Interface Layer (Architecture §27, Build Order Phase 7).
+"""Interface Layer — the front-ends over one shared session.
 
-Three interchangeable local front-ends over the same Orchestrator core:
+  * **Web UI** — a single-file page served by the loopback API. What
+    ``aria run`` opens.
+  * **Loopback HTTP API** — bound to 127.0.0.1 only and token-authenticated,
+    which is what keeps an assistant that can read files and run commands
+    unreachable from anywhere else.
+  * **Terminal REPL** — the same session, for people who live in a shell.
 
-  * **CLI** — `agent` (one-shot) and `chat` (interactive REPL), for scripted and
-    terminal use.
-  * **Loopback HTTP API** — bound to 127.0.0.1 only, token-authenticated, for
-    editor/IDE integration. It never binds to a public interface (§27, §29).
-  * **Optional local UI** — a single-file web app served by that API.
-
-All three are local processes; none performs external network I/O (§27).
+All three drive the same :class:`AriaSession`, including its approval flow: an
+action that changes the machine stops until a front-end answers for the user.
 
 Public entry points:
 
     from interface import AriaSession, serve
 """
 
-from .session import AriaSession
 from .api import serve
+from .session import AriaSession
 
 __all__ = ["AriaSession", "serve"]

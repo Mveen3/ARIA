@@ -35,6 +35,18 @@ from .models import (
 from .prefix_kv import PrefixKVCache
 from .registry import ModelRegistry
 
+# Tokens kept free for the reply when a prompt has to be clipped to fit.
+_RESERVE_FOR_REPLY = 256
+
+
+class ContextOverflowError(RuntimeError):
+    """The prompt does not fit the context window.
+
+    Raised instead of letting llama.cpp fail the batch. Its failure mode is not
+    an exception you can recover from: the decode returns an error and the
+    context is left in a state where the next call can abort the process.
+    """
+
 
 class InferenceGateway:
     def __init__(self, backend: Backend | None = None, registry: ModelRegistry | None = None):
@@ -76,6 +88,15 @@ class InferenceGateway:
         self._backend.unload()
         self._cache = None
         self._meta = None
+
+    @property
+    def backend(self) -> Backend:
+        """The loaded backend, for callers that need to tokenize against it."""
+        return self._backend
+
+    @property
+    def context_length(self) -> int:
+        return self._context_length
 
     def model_metadata(self) -> ModelMetadata:
         return self._require_meta()
@@ -158,8 +179,35 @@ class InferenceGateway:
 
         # Prompt-process the volatile suffix (counts toward prefill/TTFT).
         suffix_tokens = backend.tokenize(suffix_text, add_bos=False, special=True)
+
+        # Refuse a prompt the window cannot hold, rather than handing it to
+        # llama.cpp. Over-long batches do not fail gracefully there: the decode
+        # errors out ("failed to find a memory slot for batch of size 152"), and
+        # continuing to use the context afterwards has taken the process down
+        # with a segfault. Callers keep the prompt inside the window; this is the
+        # backstop that turns a crash into a clear message.
+        room = self._context_length - self._last_prefill_tokens
+        if self._context_length and len(suffix_tokens) >= room:
+            keep = max(0, room - _RESERVE_FOR_REPLY)
+            if keep <= 0:
+                raise ContextOverflowError(
+                    f"The prompt needs {len(suffix_tokens) + self._last_prefill_tokens} "
+                    f"tokens but the context window is {self._context_length}. "
+                    "Start a new conversation, or re-run setup to plan a larger "
+                    "window.")
+            # Keep the tail: the user's question and the most recent tool output
+            # matter more than the oldest turn.
+            suffix_tokens = suffix_tokens[-keep:]
+
         t_pref = time.perf_counter()
-        backend.eval(suffix_tokens)
+        try:
+            backend.eval(suffix_tokens)
+        except Exception as exc:
+            backend.reset()
+            self._last_prefix_tokens = []
+            raise ContextOverflowError(
+                f"The model could not process this prompt ({exc}). The "
+                "conversation has been reset; ask again.") from exc
         prefill_seconds = self._last_prefill_seconds + (time.perf_counter() - t_pref)
         prompt_tokens = self._last_prefill_tokens + len(suffix_tokens)
 
@@ -196,14 +244,24 @@ class InferenceGateway:
                 break
 
             if not pending:
-                if spec is not None:
-                    try:
-                        pending = spec.step(last_token)
-                    except Exception:
-                        spec = None                      # fall back to plain decode
+                try:
+                    if spec is not None:
+                        try:
+                            pending = spec.step(last_token)
+                        except Exception:
+                            spec = None                  # fall back to plain decode
+                            pending = [backend.sample()]
+                    else:
                         pending = [backend.sample()]
-                else:
-                    pending = [backend.sample()]
+                except Exception:
+                    # A sampling or decode failure mid-stream leaves the context
+                    # unusable. End the turn with whatever was produced and reset,
+                    # so the next question starts from a clean state instead of
+                    # crashing the process.
+                    backend.reset()
+                    self._last_prefix_tokens = []
+                    terminal = BoundaryType.FINAL_ANSWER
+                    break
 
             token = pending.pop(0)
             last_token = token

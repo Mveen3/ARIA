@@ -1,129 +1,112 @@
-# ARIA — Adaptive Resource-aware Inference Assistant
+# ARIA — a local assistant that knows your machine
 
-A fully **on-device, privacy-first AI assistant** (coding + document + general help) that runs entirely on your own laptop — no data ever leaves the machine. Built to run well on mainstream 2024+ laptops with **no dedicated GPU**, using the integrated GPU or NPU when available and the CPU otherwise.
+ARIA is a Copilot for your Linux laptop. It runs entirely on your own hardware,
+reads your files, inspects live system state, runs commands and searches the web
+— and asks before it changes anything.
 
-> 🚧 **Status:** Early development. Architecture defined; components being built.
+Ask it *"why is my fan running at full speed?"*, *"where did I write the notes
+about the deployment?"*, *"what changed in my apt history yesterday?"*, or
+*"fix the permissions on this directory"*, and it will go and find out rather
+than guess.
 
-## Why
+## Two commands
 
-Cloud coding assistants send your prompts, code, and documents to remote servers. ARIA does the same class of work — answering questions, writing and editing code, searching your own files — but **completely offline**, so your data stays private.
-
-## Key Ideas
-
-- **Fully local.** Zero network activity at runtime. Optional airgap mode.
-- **Hardware-adaptive.** Detects CPU / RAM / iGPU / NPU at startup and allocates resources by **percentage** of what's available — same code scales from 8 GB to 64 GB.
-- **Backend-abstracted.** Picks the best runtime per device (llama.cpp / OpenVINO / ONNX Runtime) behind one interface.
-- **Retrieval over your own data.** Local RAG over your documents and repos (dense + sparse + rerank, adaptive routing).
-- **Agentic.** ReAct loop with sandboxed tools (retrieve, read/write file, code search, run code).
-
-## Planned Architecture
-
-```
-Interface (CLI / local API / UI)
-        │
-   Agent Layer  (ReAct · tools · adapters · sandbox)
-     ┌──┴──┐
- Retrieval   Inference Backend  (GGUF / OpenVINO / ONNX)
-     └──┬──┘
-  Resource Manager  (percentage budgets · tier selection · degradation)
-        │
-  Hardware Profiler  (CPU · RAM · iGPU · NPU · disk)
-        ▲
-  Benchmarking & Self-Tuning
+```bash
+python cli.py setup     # once: profile, measure, download, index, tune
+python cli.py run       # every day: opens the chat in your browser
 ```
 
-Full specification: [`docs/ARIA_Architecture.md`](docs/ARIA_Architecture.md)
-
-## Project Structure
+That is the whole interface. Setup asks three questions as numbered menus and
+then runs unattended for a few minutes. `run` starts a loopback web server and
+opens a chat page.
 
 ```
-aria/
-├── profiler/          # hardware detection
-├── resource_manager/  # percentage budgets, tier selection, degradation
-├── inference/         # runtime abstraction, adapters, speculative decoding
-├── retrieval/         # embedding, dense + sparse index, fusion, rerank, router
-├── ingestion/         # extractors, chunkers, incremental indexing
-├── agent/             # ReAct controller, tools, adapter router, sandbox
-├── interface/         # CLI, local HTTP API, optional UI
-├── benchmark/         # on-device calibration
-├── config/            # policy configuration (percentages, tiers, gates)
-└── data/              # local models, indices, logs (gitignored)
+  ARIA setup — this runs once and takes a few minutes.
+  Please leave the laptop otherwise idle: setup measures how fast
+  this machine really is, and other work would skew the result.
+
+  1/6  Hardware              ✓ AMD Ryzen 7 7445HS · 6C/12T · 14.4 GiB RAM · dGPU RTX 3050 (4.0 GiB)
+  2/6  Calibration           ✓ 28 GiB/s memory · 92% sustained/peak
+  3/6  Resource plan         ✓ class C2 · model M (3.5B) · 4096 ctx · NVIDIA GeForce RTX 3050
+  4/6  Model                 ✓ Qwen2.5-3B-Instruct-Q4_K_M on RTX 3050 — 61 tok/s decode
+  5/6  Knowledge index       ✓ 5,520 files · 18,028 chunks from ~, /etc
+  6/6  Self-tuning           ✓ enabled: reranking, hyde, multi_hop, code_execution, web_access, gpu_offload
 ```
 
-## Roadmap
+## What it does with your machine
 
-- [x] **Phase 1** — Hardware profiler → Capability Profile
-- [x] **Phase 2** — Calibration → measured throughput + sustained-load probe, finalized class
-- [x] **Phase 3** — Resource manager → Session + Provisioning plans (fractional budgets, degradation ladder, watchdog)
-- [x] **Phase 4** — Inference backend (mandatory GGUF/llama.cpp CPU path) + Model Registry, Prefix-KV, re-calibration
-- [x] **Phase 5** — Ingestion + retrieval (dense + sparse + RRF fusion, compatibility guard, incremental)
-- [x] **Phase 6** — Agent layer (bounded ReAct loop + tools in an OS-enforced bubblewrap sandbox)
-- [x] **Phase 7** — Interfaces (interactive chat, loopback HTTP API, local web UI)
-- [x] **Phase 8** — Optional extensions + self-tuning (speculative decoding, adapters, HyDE/multi-hop, **iGPU/Vulkan backend**)
+**It uses the fastest hardware you have.** ARIA asks the inference backend which
+devices it actually registered, prefers a discrete GPU, falls back to the
+integrated one, and only then to the CPU. How many layers fit is arithmetic
+against real free VRAM, not a guess. On the development machine that is the
+difference between 12 tok/s and 61 tok/s.
 
-**All eight phases are implemented.** ARIA runs end-to-end on-device: it profiles
-the host, measures it, plans against it, downloads the model that fits it, indexes
-your files, answers with sandboxed tools, serves three local front-ends, and tunes
-its optional features by benchmarking them on your hardware.
+**It turns features on by default.** Reranking, HyDE, multi-hop retrieval,
+speculative decoding, code execution and web access are enabled whenever the
+machine can afford them — decided from measured throughput and the actual memory
+budget, then re-checked by benchmarking each one against its alternative. Run
+`python cli.py status` to see every feature and the reason it is on or off.
 
-## Getting Started
+**It indexes what you point it at.** Code, documents, PDFs, notebooks, dotfiles
+and system configuration — with caches, build output, virtual environments,
+browser state and editor extension bundles pruned before they are ever walked,
+because indexing somebody else's minified JavaScript is slow *and* makes your
+search results worse. Credential files are never read or indexed.
 
-**Phases 1–3 are implemented and runnable now** — host detection, calibration, and
-resource planning. No models, no network; local and read-only (only small local
-caches/plans are written).
+## Safety
+
+ARIA is not sandboxed. It runs as you, on your machine, with your permissions —
+that is what makes it useful, and it is why the safety layer is strict:
+
+| verdict | what happens | examples |
+|---|---|---|
+| **safe** | runs immediately | `ls`, `cat`, `journalctl`, `systemctl status`, pure Python |
+| **confirm** | you see the exact command and approve it | `apt install`, `systemctl restart`, `rm ~/scratch`, any write outside the workspace, anything as root |
+| **block** | refused; the command is printed for you to run yourself | `rm -rf /`, `mkfs`, `dd` to a disk, writes to `/boot` or `/etc/passwd`, `curl … \| sh` |
+
+A command is only classified *safe* if every program in it is on the read-only
+allowlist — anything unrecognised asks first. Privilege wrappers are unwrapped,
+so `sudo rm -rf /usr/lib` is judged on the `rm`, not on the `sudo`. Every
+overwrite and delete through ARIA's own tools is copied to `data/backups/` first.
+
+## Install
 
 ```bash
 git clone https://github.com/Mveen3/ARIA
 cd aria
 
-# Create the Conda environment (tracked in environment.yml) and activate it
 conda env create -f environment.yml
 conda activate aria
+pip install -e .
 
-# Phase 1 — Hardware Profiler
-python cli.py profile            # host Capability Profile
-
-# Phase 2 — Calibration (~30s all-core sustained-load probe; --no-sustained to skip)
-python cli.py calibrate          # measured throughput + finalized Capability Class
-
-# Phase 3 — Resource Manager
-python cli.py plan               # Session Plan (budgets, tier, context, routing)
-python cli.py plan --provisioning        # pinned Provisioning Plan
-python cli.py plan --available-gib 1.5   # watch graceful degradation
-
-# Phase 4 — Inference (downloads the tier your machine selected, then runs offline)
-python cli.py provision          # download + verify the model for this machine (~1.8 GB for M)
-python cli.py generate "Explain a Merkle tree in two sentences."
-python cli.py recalibrate        # measure real throughput, replace the estimates
-
-# Phase 5 — Knowledge & Retrieval (index your own docs/code, then search)
-python cli.py index . --name aria                    # ingest a folder (incremental)
-python cli.py search "how does the memory watchdog work" --name aria
-
-# Phase 6 — Agent (reason-act loop: inference + retrieval + sandboxed tools)
-python cli.py agent "How does the Index Compatibility Guard work?"
-python cli.py agent "Compute the 20th Fibonacci number by running Python."
-
-# Phase 7 — Interfaces: interactive chat, or the local web UI + HTTP API
-python cli.py chat               # multi-turn terminal chat (Ctrl-C cancels a turn)
-python cli.py serve --open       # loopback API + local web UI (127.0.0.1 only)
-
-# Phase 8 — Self-tuning: benchmark optional extensions, enable only what wins here
-python cli.py tune               # measures speculative decoding, HyDE, multi-hop, iGPU
-python cli.py tune --show        # the saved decisions
-
-python -m pytest tests/          # self-test (Phases 1–8)
+python cli.py setup
+python cli.py run
 ```
 
-`python cli.py` with no subcommand still runs `profile` (backward compatible).
-Each read-only subcommand also supports `--json`.
+Requires Python 3.10+ and a machine with at least 4 cores and 8 GB of RAM. A GPU
+is optional; ARIA uses one if a Vulkan or CUDA build of llama.cpp is installed.
 
-- **Usage & expected behaviour:** [`docs/PHASE1_USAGE.md`](docs/PHASE1_USAGE.md) · [`docs/PHASE2_USAGE.md`](docs/PHASE2_USAGE.md) · [`docs/PHASE3_USAGE.md`](docs/PHASE3_USAGE.md) · [`docs/PHASE4_USAGE.md`](docs/PHASE4_USAGE.md) · [`docs/PHASE5_USAGE.md`](docs/PHASE5_USAGE.md) · [`docs/PHASE6_USAGE.md`](docs/PHASE6_USAGE.md) · [`docs/PHASE7_USAGE.md`](docs/PHASE7_USAGE.md) · [`docs/PHASE8_USAGE.md`](docs/PHASE8_USAGE.md)
-- **Technical explanations:** [`docs/PHASE1_TECHNICAL.md`](docs/PHASE1_TECHNICAL.md) · [`docs/PHASE2_TECHNICAL.md`](docs/PHASE2_TECHNICAL.md) · [`docs/PHASE3_TECHNICAL.md`](docs/PHASE3_TECHNICAL.md) · [`docs/PHASE4_TECHNICAL.md`](docs/PHASE4_TECHNICAL.md) · [`docs/PHASE5_TECHNICAL.md`](docs/PHASE5_TECHNICAL.md) · [`docs/PHASE6_TECHNICAL.md`](docs/PHASE6_TECHNICAL.md) · [`docs/PHASE7_TECHNICAL.md`](docs/PHASE7_TECHNICAL.md) · [`docs/PHASE8_TECHNICAL.md`](docs/PHASE8_TECHNICAL.md)
+## Other commands
+
+```bash
+python cli.py status    # what setup chose, and why each feature is on or off
+python cli.py chat      # the same assistant in the terminal
+python -m pytest tests/ # the test suite
+```
+
+## Documentation
+
+- [docs/SETUP.md](docs/SETUP.md) — what each setup stage does and what it decides
+- [docs/USAGE.md](docs/USAGE.md) — using the assistant, the tools, approvals
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — how it is built and why
 
 ## Privacy
 
-After a one-time setup that downloads models, ARIA makes **no network calls** to answer requests. Models, indices, documents, and history stay on your disk. You choose which folders are indexed and which the assistant may touch.
+Everything runs locally: the model, the index, the conversation. Two things
+leave the machine, both only when you ask for them: model downloads during setup
+(from Hugging Face, verified against pinned SHA-256 hashes), and web searches
+when the assistant looks something up. A search sends the query and nothing else
+— no file contents, no conversation history.
 
 ## License
 

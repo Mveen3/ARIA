@@ -1,4 +1,4 @@
-"""Calibration Subsystem (Architecture §10–§11, Build Order Phase 2).
+"""Calibration Subsystem — how fast this machine really is.
 
 After the Hardware Profiler establishes *what* the host is, Calibration measures
 *how fast* it actually is — and, crucially, how fast it stays under sustained
@@ -21,7 +21,7 @@ Public entry points:
     from calibration import CalibrationRecord
 """
 
-from .models import CalibrationRecord
 from .calibrator import calibrate_host
+from .models import CalibrationRecord
 
 __all__ = ["CalibrationRecord", "calibrate_host"]

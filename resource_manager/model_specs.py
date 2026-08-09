@@ -33,7 +33,7 @@ _ARCH_BY_TIER: dict[str, ModelArch] = {
     "XS": ModelArch("XS", n_layers=24, n_kv_heads=2, head_dim=64, reference="Qwen2.5-0.5B-like"),
     "S": ModelArch("S", n_layers=28, n_kv_heads=2, head_dim=128, reference="Qwen2.5-1.5B-like"),
     "M": ModelArch("M", n_layers=36, n_kv_heads=2, head_dim=128, reference="Qwen2.5-3B-like"),
-    "L": ModelArch("L", n_layers=32, n_kv_heads=8, head_dim=128, reference="Llama-3.1-8B-like"),
+    "L": ModelArch("L", n_layers=28, n_kv_heads=4, head_dim=128, reference="Qwen2.5-7B"),
     "XL": ModelArch("XL", n_layers=48, n_kv_heads=8, head_dim=128, reference="Qwen2.5-14B-like"),
 }
 
@@ -42,8 +42,10 @@ def arch_for(tier: str) -> ModelArch | None:
     return _ARCH_BY_TIER.get(tier)
 
 
-def kv_bytes_per_token(arch: ModelArch, element_bytes: int) -> int:
+def kv_bytes_per_token(arch: ModelArch | None, element_bytes: int) -> int:
     """KV-cache bytes consumed by ONE token of context for this architecture."""
+    if arch is None:
+        return 0
     return 2 * arch.n_layers * arch.n_kv_heads * arch.head_dim * element_bytes
 
 

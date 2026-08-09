@@ -1,23 +1,20 @@
-"""GPU detection (Architecture §10, Integrated GPU row + accelerator rule).
+"""GPU detection — which graphics processors this machine physically has.
 
-ARIA's whole memory model is built around the *integrated* GPU, which shares
-system RAM at shared bandwidth (§5, Unified Memory Budget). So the primary job
-here is to find the iGPU, its vendor, and which compute APIs are actually
-available to drive it.
+Every GPU found here is in scope. ARIA prefers a discrete GPU when one exists
+(it is usually several times faster than both the iGPU and the CPU), falls back
+to the integrated GPU, and only then to the CPU. What differs between them is
+memory: an iGPU shares system RAM, a discrete card has its own VRAM ceiling.
 
-Two honesty rules are enforced:
-
-  * Accelerator rule (§10): a GPU is only *usable* if an installed backend /
-    execution provider can target it. Detecting a Vulkan loader on disk is not
-    the same as having a backend that uses it — so ``usable`` is decided by the
-    orchestrator from the backend inventory, not from API presence.
-  * Discrete GPUs are detected and reported truthfully but flagged
-    ``in_scope=False``: they have private VRAM and fall outside ARIA's
-    unified-memory design (a discrete-GPU path is not part of this architecture).
+One honesty rule survives from the original design and still matters: a GPU is
+only *usable* if an installed backend can actually target it. Finding a Vulkan
+loader on disk is not the same as having an inference build that uses it, so
+``usable`` is decided by the orchestrator from the backend inventory rather than
+from API presence. :mod:`profiler.accelerator` goes one step further and asks
+the backend itself which devices it registered.
 
 Linux detection uses sysfs (``/sys/class/drm``) for reliable PCI vendor/device
-ids, enriched with ``lspci`` for human-readable model names. Other platforms get
-a best-effort result rather than a guess.
+ids, enriched with ``lspci`` for human-readable model names and ``nvidia-smi``
+for NVIDIA VRAM. Other platforms get a best-effort result rather than a guess.
 """
 
 from __future__ import annotations
@@ -85,6 +82,23 @@ def _lspci_models() -> list[str]:
     return models
 
 
+def _nvidia_vram_bytes() -> int | None:
+    """Total VRAM of the first NVIDIA GPU, via nvidia-smi (None if unavailable).
+
+    NVIDIA does not publish VRAM size through sysfs the way amdgpu does, and the
+    number matters: it decides how much of the model can be offloaded.
+    """
+    out = run_command(["nvidia-smi", "--query-gpu=memory.total",
+                       "--format=csv,noheader,nounits"])
+    if not out:
+        return None
+    first = out.strip().splitlines()[0].strip()
+    try:
+        return int(float(first)) * 1024 * 1024      # nvidia-smi reports MiB
+    except ValueError:
+        return None
+
+
 def _classify_amd(sysfs_dev: str, model: str) -> tuple[str, int | None]:
     """AMD can be an integrated APU or a discrete Radeon. Use VRAM size + name."""
     vram = read_int(f"{sysfs_dev}/mem_info_vram_total")
@@ -134,12 +148,16 @@ def _detect_linux() -> list[GPUInfo]:
             if device_id else f"{vendor} GPU"
 
         alloc_limit: int | None = None
+        vram: int | None = None
         if vendor == "NVIDIA":
             kind = "discrete"
+            vram = _nvidia_vram_bytes()
         elif vendor == "Intel":
             kind = "integrated"  # Intel discrete Arc is rare; note the heuristic below
         elif vendor == "AMD":
             kind, alloc_limit = _classify_amd(sysfs_dev, model)
+            if kind == "discrete":
+                vram = alloc_limit
         else:
             kind = "unknown"
 
@@ -147,7 +165,8 @@ def _detect_linux() -> list[GPUInfo]:
         if vendor == "Intel" and kind == "integrated":
             note = "Assumed integrated (Intel discrete GPUs are uncommon); verify if Arc dGPU."
         if kind == "discrete":
-            note = "Discrete GPU with private VRAM — out of scope for ARIA's unified-memory model."
+            size = f"{vram / GIB:.1f} GiB VRAM" if vram else "VRAM size unknown"
+            note = f"Discrete GPU ({size}) — ARIA's preferred generation device."
 
         gpus.append(
             GPUInfo(
@@ -155,10 +174,11 @@ def _detect_linux() -> list[GPUInfo]:
                 kind=kind,
                 vendor=vendor,
                 model=re.sub(r"\s+", " ", model).strip(),
-                compute_apis=compute_apis if kind != "discrete" else (),
+                compute_apis=compute_apis,
                 allocation_limit_bytes=alloc_limit,
+                vram_total_bytes=vram,
                 usable=False,          # upgraded by the orchestrator from backend inventory
-                in_scope=(kind == "integrated"),
+                in_scope=True,
                 note=note,
             )
         )

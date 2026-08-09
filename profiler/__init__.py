@@ -1,4 +1,4 @@
-"""Hardware Profiler (Architecture §10–§11, Build Order Phase 1).
+"""Hardware Profiler — what hardware this machine has.
 
 The Profiler is the *only* component that touches OS- and vendor-specific
 detection. Everything downstream consumes the immutable Capability Profile it

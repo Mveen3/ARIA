@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -15,7 +16,7 @@ class ToolSpec:
     description: str
     parameters: dict[str, str]          # arg name -> description
     side_effect: str                    # "none" | "filesystem" | "process"
-    handler: Callable[..., "ToolResult"] = field(repr=False, default=None)
+    handler: Callable[..., ToolResult] = field(repr=False, default=None)
 
     def schema_line(self) -> str:
         args = ", ".join(f"{k}" for k in self.parameters)

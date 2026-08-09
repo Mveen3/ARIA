@@ -1,10 +1,9 @@
-"""Configuration Service (Architecture §31).
+"""Configuration Service — every policy number in one immutable object.
 
-All policy is fractional- and policy-driven: "No absolute memory constant appears
-in core logic; every memory value derives at runtime from a fraction times a
-detected total" (§31). This module holds those fractions and gates as a single
-immutable config object with the spec's default values, split to mirror the
-two-phase plan (provisioning / session / privacy-security).
+All memory policy is fractional: no absolute memory constant appears in core
+logic; every memory value derives at runtime from a fraction times a detected
+total. The same code therefore scales from an 8 GiB laptop to a 64 GiB
+workstation without a special case.
 
 Override by constructing ``ResourceConfig`` with different values, or with
 ``dataclasses.replace(default_config(), reserve_pct=0.20)`` — the core logic
@@ -52,7 +51,15 @@ class ResourceConfig:
     budget_split: BudgetSplit = field(default_factory=BudgetSplit)
 
     safety_factor: float = 1.25                # tier fit margin (§15)
-    allowed_context_lengths: tuple[int, ...] = (2048, 4096, 8192, 16384, 32768)
+    allowed_context_lengths: tuple[int, ...] = (4096, 8192, 16384, 32768)
+    # The smallest window ARIA can actually work in. Its own prompt — tool
+    # schemas for a dozen tools, host facts, retrieved excerpts, live system
+    # state, conversation history — is well over a thousand tokens before the
+    # user's question. Planning a 2048-token context produced a batch larger
+    # than the KV cache on the first real turn: "failed to find a memory slot",
+    # then a decode error, then a segfault. A window the assistant cannot fill
+    # is not a smaller assistant, it is a broken one.
+    min_working_context: int = 4096
     kv_margin: float = 0.10                    # KV budget headroom (§15)
     kv_element_bytes: int = 2                  # fp16 KV cache element (representative)
     thread_pct: float = 0.75                   # §15 thread allocation
@@ -60,40 +67,37 @@ class ResourceConfig:
     # --- Provisioning policy (pinned) — §13, §31 ----------------------------
     embedding_model_id: str = "bge-small-en-v1.5"
     embedding_model_version: str = "1.5"
-    reranker_family: str = "bge-reranker-base"
+    reranker_family: str = "bge-reranker-v2-m3"
     tokenizer_id: str = "bge-small-en-v1.5"
     chunking: ChunkingParams = field(default_factory=ChunkingParams)
     index_schema_version: str = "index.v1"
 
-    # --- Feature gates by class (§21, §24) ----------------------------------
-    # A feature is allowed only if the finalized class is >= the named floor.
-    reranking_min_class: str = "C1"
-    # Speculative decoding is floored at C0 deliberately. §21 states its operative
-    # criteria explicitly — "both models fit the generation budget" and
-    # "Calibration shows a net token-rate gain" — and BOTH are checked directly
-    # (memory fit in the tuner, gain by measurement). A higher class floor would
-    # add a third, redundant gate that blocks a feature the machine has already
-    # proven it benefits from, which contradicts the measured-not-assumed rule.
-    speculative_decoding_min_class: str = "C0"
-    adapters_min_class: str = "C2"
-    hyde_min_class: str = "C2"
-    multihop_min_class: str = "C3"
-    code_execution_min_class: str = "C1"       # disabled below C1 by default (§5)
+    # --- Reranker (§13) ------------------------------------------------------
+    reranker_model_id: str = "bge-reranker-v2-m3"
 
-    # --- Retrieval knobs (§24, §31) -----------------------------------------
+    # --- Capability switches -------------------------------------------------
+    # Whether a feature is *permitted* at all. Whether it is *worth it* on this
+    # machine is decided by resource_manager.features from measured facts.
+    allow_code_execution: bool = True
+    allow_web_access: bool = True
+    allow_file_writes: bool = True
+
+    # --- Retrieval knobs -----------------------------------------------------
     retrieval_candidates: int = 40
     final_chunk_count: int = 6
     rrf_k: int = 60                            # Reciprocal Rank Fusion constant
 
-    # --- Privacy / security (§31) -------------------------------------------
-    airgap: bool = False
-    workspace_path: str = ""                   # set by the user later (Phase 6 tools)
-    indexed_folders: tuple[str, ...] = ()      # user-selected (Phase 5)
-    sandbox_network: str = "deny"              # default-deny (§26)
-    at_rest_encryption: bool = False
-    exclude_from_backup: bool = True
+    # --- Scope and safety ----------------------------------------------------
+    # ARIA assists with the whole machine, so reads are broad by default and the
+    # safety layer (orchestration.safety) — not a sandbox — is what stands
+    # between a suggestion and a destructive change. Anything that modifies the
+    # system outside the workspace requires the user's explicit approval.
+    workspace_path: str = ""                   # scratch space; free to write
+    indexed_folders: tuple[str, ...] = ()      # what setup chose to index
+    read_roots: tuple[str, ...] = ()           # what may be read without asking
+    require_approval_outside_workspace: bool = True
 
-    def with_overrides(self, **kwargs) -> "ResourceConfig":
+    def with_overrides(self, **kwargs) -> ResourceConfig:
         return replace(self, **kwargs)
 
 

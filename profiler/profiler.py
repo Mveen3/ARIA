@@ -49,7 +49,13 @@ def _upgrade_isa_usability(cpu, cpu_backend_installed: bool):
 
 
 def _upgrade_gpu_usability(gpu: GPUInfo, gpu_backends: tuple[str, ...]) -> GPUInfo:
-    if not gpu.present or gpu.kind == "discrete":
+    """Promote a present GPU to usable iff an installed backend can drive it.
+
+    Discrete cards used to be skipped here and left permanently unusable, which
+    is how the fastest device in the machine ended up excluded from planning.
+    Both kinds go through the same check now.
+    """
+    if not gpu.present:
         return gpu
     usable = bool(gpu_backends) and bool(gpu.compute_apis)
     return dataclasses.replace(gpu, usable=usable)
@@ -137,15 +143,17 @@ def profile_host(
     memory = detect_memory(run_bandwidth_probe=run_bandwidth_probe)
     integrated_gpu, _igpu_or_none, other_gpus = detect_gpus()
     integrated_gpu = _upgrade_gpu_usability(integrated_gpu, gpu_backends)
+    other_gpus = tuple(_upgrade_gpu_usability(g, gpu_backends) for g in other_gpus)
     npu = _upgrade_npu_usability(detect_npu(), npu_ep_available)
     disk = detect_disk(data_path)
     thermal = detect_thermal()
 
     detected_targets, usable_targets = build_compute_targets(
-        cpu, integrated_gpu, npu, backends
+        cpu, integrated_gpu, npu, backends, other_gpus=other_gpus
     )
 
-    class_label, class_rationale = classify(cpu, memory)
+    all_gpus = ((integrated_gpu,) if integrated_gpu.present else ()) + other_gpus
+    class_label, class_rationale = classify(cpu, memory, all_gpus)
 
     warnings = _collect_warnings(
         (cpu, memory, integrated_gpu, npu, disk, backends, usable_targets, class_label),

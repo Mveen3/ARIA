@@ -20,11 +20,11 @@ from pathlib import Path
 
 from profiler.models import CapabilityProfile
 
-from .models import SCHEMA_VERSION
-
 # Local, gitignored data home. Kept relative to the repo root for Phase 2; later
 # phases centralize this in the Configuration Service.
-CACHE_DIR = Path("data") / "calibration"
+from runtime import paths as _paths
+
+from .models import SCHEMA_VERSION
 
 
 def profile_fingerprint(profile: CapabilityProfile) -> str:
@@ -49,7 +49,7 @@ def profile_fingerprint(profile: CapabilityProfile) -> str:
 
 
 def cache_path(fingerprint: str) -> Path:
-    return CACHE_DIR / f"{fingerprint}.json"
+    return _paths.calibration_dir() / f"{fingerprint}.json"
 
 
 def load_cached(fingerprint: str) -> dict | None:
@@ -70,7 +70,7 @@ def load_cached(fingerprint: str) -> dict | None:
 
 def save_record(record_dict: dict) -> Path:
     """Persist a record dict; returns the path written."""
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    _paths.calibration_dir().mkdir(parents=True, exist_ok=True)
     fingerprint = record_dict["profile_fingerprint"]
     path = cache_path(fingerprint)
     tmp = path.with_suffix(".json.tmp")

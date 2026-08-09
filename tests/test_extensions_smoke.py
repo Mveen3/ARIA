@@ -25,7 +25,7 @@ from inference.speculative import (
     verify_tokenizer_compatibility,
 )
 from resource_manager.config import default_config
-from resource_manager.session import resolve_features
+from resource_manager.features import FeatureInputs, resolve_features
 
 
 # ------------------------------------------- tokenizer identity check (§21)
@@ -101,7 +101,13 @@ def test_speculative_rejects_on_divergence():
 # ------------------------------------------------------- retrieval helpers
 def test_multihop_merge_dedupes_and_fuses():
     from retrieval.extensions import merge_multihop
-    from retrieval.models import Chunk, RetrievalResult, ScoredChunk, SourceMetadata, StageLatency
+    from retrieval.models import (
+        Chunk,
+        RetrievalResult,
+        ScoredChunk,
+        SourceMetadata,
+        StageLatency,
+    )
 
     def mk(cid, text):
         return ScoredChunk(
@@ -119,31 +125,60 @@ def test_multihop_merge_dedupes_and_fuses():
     assert ids[0] == "b"                          # appears in both → RRF favours it
 
 
-# ------------------------------------------- the governance rule (§21, §32)
-def test_measured_loss_disables_a_class_eligible_feature():
-    """Even at a permitting class, a measured loss turns the feature OFF."""
-    cfg = default_config()
-    feats = resolve_features(cfg, "C3", {"hyde": False, "multi_hop": False})
+# ---------------------------------------------------- the governance rule
+GIB = 1024 ** 3
+
+
+def _inputs(**over) -> FeatureInputs:
+    """A capable machine by default; individual facts overridden per test."""
+    base = dict(
+        capability_class="C2", decode_tok_s=50.0,
+        generation_budget_bytes=5 * GIB, encoder_budget_bytes=GIB,
+        model_bytes=2 * GIB, draft_bytes=400 * 1024 * 1024,
+        reranker_bytes=440 * 1024 * 1024, retrieval_available=True)
+    base.update(over)
+    return FeatureInputs(**base)
+
+
+def test_capable_machine_enables_features_by_default():
+    """No tuning report yet must not mean "everything off" — that was the bug."""
+    feats = resolve_features(default_config(), _inputs())
+    assert feats.hyde and feats.multi_hop and feats.reranking
+    assert feats.speculative_decoding and feats.code_execution and feats.web_access
+
+
+def test_measured_loss_turns_an_allowed_feature_off():
+    """A measurement on this machine overrules the capability default."""
+    feats = resolve_features(default_config(),
+                             _inputs(measured={"hyde": False, "multi_hop": False}))
     assert feats.hyde is False and feats.multi_hop is False
 
 
-def test_measured_win_cannot_override_the_class_gate():
-    """A measured win does NOT enable a feature below its class floor.
-
-    HyDE (C2) and multi-hop (C3) are class-gated above this host's C0. Note
-    speculative decoding is deliberately floored at C0 — §21 gives it explicit
-    criteria (budget fit + measured gain) that are checked directly, so it is not
-    a valid example of class gating.
-    """
-    cfg = default_config()
-    feats = resolve_features(cfg, "C0", {"hyde": True, "multi_hop": True})
+def test_slow_generation_disables_the_extra_inference_pass():
+    """HyDE and multi-hop cost a pass each; below a usable decode rate they hurt."""
+    feats = resolve_features(default_config(), _inputs(decode_tok_s=6.0))
     assert feats.hyde is False and feats.multi_hop is False
+    assert "over the" in feats.reasons["hyde"]
 
 
-def test_untuned_host_falls_back_to_class_gates():
-    cfg = default_config()
-    with_meas = resolve_features(cfg, "C3", {})
-    assert with_meas.hyde is True and with_meas.multi_hop is True
+def test_reranking_needs_room_for_the_cross_encoder():
+    feats = resolve_features(default_config(),
+                             _inputs(encoder_budget_bytes=50 * 1024 * 1024))
+    assert feats.reranking is False and "too small" in feats.reasons["reranking"]
+
+
+def test_speculative_needs_both_models_resident():
+    feats = resolve_features(default_config(),
+                             _inputs(generation_budget_bytes=2 * GIB + 1))
+    assert feats.speculative_decoding is False
+    assert "does not fit" in feats.reasons["speculative_decoding"]
+
+
+def test_every_verdict_carries_a_reason():
+    """Status has to be able to answer "why is this off?" for every feature."""
+    feats = resolve_features(default_config(), _inputs())
+    for name in feats.as_dict():
+        assert feats.reasons.get(name), f"no reason recorded for {name}"
 
 
 # ------------------------------------------------------------- report model

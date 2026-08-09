@@ -8,10 +8,11 @@ dist/
 .venv/
 venv/
 
-# ARIA local data (models, indices, logs) — never committed
+# ARIA local state: models, indices, calibration, setup.json and the
+# backups it takes before overwriting anything. Never committed.
 data/
 
-# Agent sandbox workspace (Phase 6) — scratch, never committed
+# ARIA's scratch workspace — the one place it writes without asking
 workspace/
 
 # Generated CLI outputs (profiles, calibration records, plans)

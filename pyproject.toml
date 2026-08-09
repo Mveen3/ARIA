@@ -4,50 +4,41 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aria-assistant"
-version = "0.1.0"
-description = "ARIA — Adaptive Resource-aware Inference Assistant (Phase 1: Hardware Profiler)"
+version = "0.2.0"
+description = "ARIA — a local assistant that knows your machine"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "TBD" }
 authors = [{ name = "Naveen Mishra" }]
 
-# Phase 1 is intentionally lean. The Hardware Profiler runs on the standard
-# library plus psutil for portable RAM/CPU/disk/swap facts. The memory-
-# bandwidth probe needs no third-party package: it uses C-level bytearray
-# memcpy (see profiler/bandwidth.py). numpy is optional — if present it
-# upgrades the bandwidth probe to a STREAM-triad measurement.
+# The runtime is deliberately small: psutil for portable hardware facts,
+# llama-cpp-python for inference and embeddings, numpy for the vector index,
+# pypdf for documents. Everything else — HTTP server, web fetch, sandboxing
+# policy, the UI — is the standard library.
 dependencies = [
     "psutil>=5.9",
+    "numpy>=1.23",
+    "llama-cpp-python>=0.3",
+    "pypdf>=4",
 ]
 
 [project.optional-dependencies]
-# Optional: a slightly stronger bandwidth probe. Never required.
-bandwidth = ["numpy>=1.23"]
-# Developer tooling for running the smoke tests.
-dev = ["pytest>=7"]
+dev = ["pytest>=7", "ruff>=0.5"]
 
 [project.scripts]
 aria = "cli:main"
-aria-profile = "cli:profile_main"
-aria-calibrate = "cli:calibrate_main"
-aria-plan = "cli:plan_main"
-aria-provision = "cli:provision_main"
-aria-generate = "cli:generate_main"
-aria-index = "cli:index_main"
-aria-search = "cli:search_main"
-aria-agent = "cli:agent_main"
+aria-setup = "cli:setup_main"
+aria-run = "cli:run_main"
 aria-chat = "cli:chat_main"
-aria-serve = "cli:serve_main"
+aria-status = "cli:status_main"
 
 [tool.setuptools]
 py-modules = ["cli"]
 
 [tool.setuptools.packages.find]
-# Phase 1 `profiler`; Phase 2 `calibration`; Phase 3 `resource_manager`;
-# Phase 4 `inference`; Phase 5 `retrieval`; Phase 6 `orchestration`;
-# Phase 7 `interface`.
 include = ["profiler*", "calibration*", "resource_manager*", "inference*",
-           "retrieval*", "orchestration*", "interface*"]
+           "retrieval*", "orchestration*", "interface*", "benchmark*",
+           "bootstrap*", "runtime*"]
 
 [tool.setuptools.package-data]
 # The single-file local UI is served by the loopback API.

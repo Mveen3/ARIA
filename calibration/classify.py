@@ -1,28 +1,29 @@
-"""Finalize the Capability Class (Architecture §6, §11).
+"""Finalize the Capability Class.
 
-Phase 1 produced a *provisional* class from the hardware envelope alone (cores +
-RAM). Phase 2 *finalizes* it by combining that envelope with measured/estimated
-throughput — "the Capability Class is finalized by combining the profile with
-this record" (§11), and it must be a *deterministic function of (profile,
-calibration)*.
-
-The rule (deterministic and explainable):
+The Profiler produces a *provisional* class from the hardware envelope (RAM plus
+compute units, GPUs included). Calibration finalizes it by combining that
+envelope with throughput, which must be a deterministic function of
+(profile, calibration):
 
     finalized = min(
-        profile envelope class,                        # hardware ceiling (Phase 1)
-        highest class whose decode SLO the best        # throughput ceiling (Phase 2)
-        fitting tier's estimate can meet
+        profile envelope class,                  # what the hardware allows
+        highest class the best fitting tier's    # what it actually achieves
+        decode rate satisfies
     )
 
 then, if the sustained-load probe saw throttling severe enough that the
 thermally-derated decode would fall below the finalized class's own floor, step
-down one class and say so. Calibration can *confirm or downgrade* the provisional
+down one class and say so. Calibration can confirm or downgrade the provisional
 class; it never upgrades beyond what the hardware envelope allows.
+
+Note that the decode figure starts as a CPU roofline estimate, so a GPU machine
+is deliberately under-rated until setup measures the real model. That
+measurement re-runs this arithmetic (see inference.recalibrate) and the class
+rises to what the machine actually does.
 """
 
 from __future__ import annotations
 
-from profiler.classify import classify as classify_envelope
 from profiler.models import CapabilityProfile
 
 from .models import SustainedLoadResult, TierEstimate
@@ -39,8 +40,14 @@ def finalize_class(
     tier_estimates: tuple[TierEstimate, ...],
     sustained_load: SustainedLoadResult,
 ) -> tuple[str, str, str]:
-    """Return (finalized_class, provisional_class, rationale)."""
-    provisional, _ = classify_envelope(profile.cpu, profile.memory)
+    """Return (finalized_class, provisional_class, rationale).
+
+    The envelope class is taken from the profile rather than recomputed. The
+    Profiler already weighed the GPUs into it; recomputing from ``(cpu, memory)``
+    alone silently dropped that, which is how a machine with a discrete GPU ended
+    up capped a whole class below the envelope its own profile reported.
+    """
+    provisional = profile.provisional_capability_class
 
     if provisional == "below-minimum":
         return (
@@ -55,8 +62,8 @@ def finalize_class(
         return (
             provisional,
             provisional,
-            f"No tier fits the generation budget; retaining envelope class {provisional}. "
-            "Decode throughput could not be estimated.",
+            (f"No tier fits the generation budget; retaining envelope class "
+             f"{provisional}. Decode throughput could not be estimated."),
         )
 
     best_decode = max(t.est_decode_tok_s for t in fitting)  # type: ignore[type-var]
@@ -65,7 +72,7 @@ def finalize_class(
     env_rank = class_rank(provisional)
     dec_rank = class_rank(decode_class)
     final_rank = min(env_rank, dec_rank)
-    bound_by = "hardware envelope (cores/RAM)" if env_rank <= dec_rank else "decode throughput"
+    bound_by = "hardware envelope (RAM/compute units)" if env_rank <= dec_rank else "decode throughput"
 
     finalized = class_at_rank(final_rank)
 
@@ -86,14 +93,13 @@ def finalize_class(
 
     # Build a human rationale.
     parts = [
-        f"Envelope class {provisional} (cores/RAM, Phase 1); "
-        f"best fitting-tier estimated decode ~{best_decode:.0f} tok/s meets {decode_class} "
-        f"decode SLO.",
+        (f"Envelope class {provisional}; best fitting-tier decode "
+         f"~{best_decode:.0f} tok/s meets the {decode_class} target."),
         f"Finalized {finalized}, bound by {bound_by}.",
     ]
-    if bound_by == "hardware envelope (cores/RAM)" and dec_rank > env_rank:
+    if bound_by.startswith("hardware envelope") and dec_rank > env_rank:
         parts.append(
-            f"Decode headroom would allow {decode_class}; the CPU core/RAM envelope is the limit."
+            f"Decode headroom would allow {decode_class}; RAM and compute units are the limit."
         )
     if thermal_note:
         parts.append(thermal_note.strip())

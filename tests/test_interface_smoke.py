@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
 
-from interface.api import LoopbackOnlyError, _ApiServer, _Handler, _check_loopback
+from interface.api import LoopbackOnlyError, _ApiServer, _check_loopback, _Handler
 
 
 # ---------------------------------------------------- loopback-only (§27,§29)

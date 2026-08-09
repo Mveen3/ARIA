@@ -72,9 +72,18 @@ class MemoryInfo:
 
 @dataclass(frozen=True)
 class GPUInfo:
-    """A detected GPU. ARIA's memory model is about the *integrated* GPU, which
-    shares system RAM (§5, Unified Memory Budget). Discrete GPUs are detected and
-    reported honestly but marked out-of-scope for the unified-memory design.
+    """A detected GPU — integrated or discrete, both of them in scope.
+
+    An earlier design treated only the integrated GPU as usable, on the theory
+    that ARIA's memory model is a single unified pool. That reasoning excluded
+    the fastest device in most gaming and workstation laptops. Both kinds are
+    now first-class; they differ in *where* their memory comes from, which is
+    what ``unified_memory`` records:
+
+      * integrated — carves its working set out of system RAM, so offloading
+        charges the same budget the CPU path would have used;
+      * discrete — has private VRAM, a separate ceiling that bounds how much of
+        the model can live on the device (see :mod:`inference.devices`).
     """
 
     present: bool
@@ -83,9 +92,14 @@ class GPUInfo:
     model: str
     compute_apis: tuple[str, ...] = ()   # APIs detected as available on this host
     allocation_limit_bytes: int | None = None
-    usable: bool = False            # an installed backend/EP can target it (§10 accelerator rule)
-    in_scope: bool = True           # False for discrete GPUs under the unified-memory model
+    vram_total_bytes: int | None = None  # private VRAM (discrete); None if shared
+    usable: bool = False            # an installed backend/EP can target it (accelerator rule)
+    in_scope: bool = True
     note: str = ""
+
+    @property
+    def unified_memory(self) -> bool:
+        return self.kind != "discrete"
 
 
 @dataclass(frozen=True)
@@ -186,6 +200,21 @@ class CapabilityProfile:
     detected_compute_targets: tuple[ComputeTarget, ...]
     usable_compute_targets: tuple[ComputeTarget, ...]
     warnings: tuple[str, ...] = field(default_factory=tuple)
+
+    # ------------------------------------------------------------ accessors
+    @property
+    def all_gpus(self) -> tuple[GPUInfo, ...]:
+        """Every detected GPU, integrated and discrete, in detection order."""
+        found = ((self.integrated_gpu,) if self.integrated_gpu.present else ())
+        return found + tuple(g for g in self.other_gpus if g.present)
+
+    @property
+    def discrete_gpu(self) -> GPUInfo | None:
+        """The largest discrete GPU, or None. This is the device ARIA prefers."""
+        discrete = [g for g in self.all_gpus if g.kind == "discrete"]
+        if not discrete:
+            return None
+        return max(discrete, key=lambda g: g.vram_total_bytes or 0)
 
     def to_dict(self) -> dict[str, Any]:
         """Return a plain nested dict (tuples become lists). Fully JSON-safe."""

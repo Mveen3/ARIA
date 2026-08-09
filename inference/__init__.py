@@ -1,4 +1,4 @@
-"""Inference Subsystem (Architecture §18–§21, Build Order Phase 4).
+"""Inference Subsystem — loading and running the model.
 
 Loads and runs the selected model through the mandatory GGUF backend and exposes
 ONE stable interface — the Inference Gateway — to the rest of the system,

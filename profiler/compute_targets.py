@@ -9,12 +9,10 @@ measured-preference order" (§11). Two subtleties Phase 1 handles honestly:
      install (no backends yet) the usable list is legitimately empty, and we say
      so loudly rather than inventing capability.
 
-  2. *Measured-preference order* is finalized by the Calibration Subsystem in
-     Phase 2. Phase 1 can only offer a **provisional** heuristic ordering, so
-     every target's ``preference_rank`` is labelled as provisional and the
-     ordering follows the spec's routing intuition (§15): for the bandwidth-
-     bound decode phase the CPU is the safe default; the iGPU is preferred for
-     the compute-bound prefill once a backend can drive it.
+  2. *Preference order* is provisional here and finalized by measurement in
+     setup. The heuristic order is discrete GPU → integrated GPU → NPU → CPU:
+     a device with its own matrix throughput wins both phases when it can hold
+     the model, and the CPU is the fallback that always works.
 """
 
 from __future__ import annotations
@@ -37,6 +35,8 @@ def build_compute_targets(
     integrated_gpu: GPUInfo,
     npu: NPUInfo,
     backends: tuple[BackendInfo, ...],
+    *,
+    other_gpus: tuple[GPUInfo, ...] = (),
 ) -> tuple[tuple[ComputeTarget, ...], tuple[ComputeTarget, ...]]:
     """Return (detected_targets, usable_targets).
 
@@ -59,28 +59,33 @@ def build_compute_targets(
             backends=cpu_backends,
             preference_rank=None,
             note=(
-                "Universal fallback; preferred for bandwidth-bound decode (§15)."
+                "Universal fallback; used when no GPU can hold the model."
                 if cpu_usable
-                else "Present but unusable: no inference backend installed yet (Phase 4)."
+                else "Present but unusable: no inference backend installed."
             ),
         )
     )
 
-    # --- Integrated GPU target ------------------------------------------------
-    if integrated_gpu.present:
-        igpu_usable = bool(gpu_backends) and bool(integrated_gpu.compute_apis)
-        if igpu_usable:
-            note = "Preferred for compute-bound prefill (§15)."
-        elif not integrated_gpu.compute_apis:
-            note = "Present but unusable: no GPU compute API (Vulkan/OpenCL/SYCL) available."
+    # --- GPU targets: discrete first, then integrated -------------------------
+    for gpu in (*other_gpus, integrated_gpu):
+        if not gpu.present:
+            continue
+        gpu_usable = bool(gpu_backends) and bool(gpu.compute_apis)
+        if gpu_usable:
+            note = ("Preferred generation device: private VRAM and dedicated matrix "
+                    "throughput." if gpu.kind == "discrete" else
+                    "Usable for generation; shares system RAM with the CPU.")
+        elif not gpu.compute_apis:
+            note = "Present but unusable: no GPU compute API (Vulkan/CUDA/OpenCL) available."
         else:
-            note = "Present but unusable: no installed backend targets it (Phase 4/8)."
-        api = integrated_gpu.compute_apis[0] if integrated_gpu.compute_apis else "no API"
+            note = "Present but unusable: no installed backend targets it."
+        api = gpu.compute_apis[0] if gpu.compute_apis else "no API"
+        label = "dGPU" if gpu.kind == "discrete" else "iGPU"
         targets.append(
             ComputeTarget(
-                name=f"iGPU ({api})",
-                kind="igpu",
-                usable=igpu_usable,
+                name=f"{label} {gpu.model or gpu.vendor} ({api})".strip(),
+                kind="dgpu" if gpu.kind == "discrete" else "igpu",
+                usable=gpu_usable,
                 backends=gpu_backends,
                 preference_rank=None,
                 note=note,
@@ -112,7 +117,7 @@ def build_compute_targets(
         ComputeTarget(
             name=t.name, kind=t.kind, usable=t.usable, backends=t.backends,
             execution_providers=t.execution_providers, preference_rank=i + 1,
-            note=t.note + " [provisional order; finalized by Calibration, Phase 2]",
+            note=t.note + " [provisional order; confirmed by measurement in setup]",
         )
         for i, t in enumerate(usable)
     )
@@ -120,9 +125,10 @@ def build_compute_targets(
 
 
 def _provisional_priority(target: ComputeTarget) -> int:
-    """Heuristic ordering pending real measurement (§15 routing intuition).
+    """Heuristic ordering pending real measurement.
 
-    CPU first as the safe, universal, decode-friendly default; iGPU next; NPU
-    last (most conditional). Calibration replaces this with measured order.
+    Discrete GPU first (its own VRAM and matrix units), then the integrated GPU,
+    then an NPU, then the CPU as the device that always works. Setup measures the
+    top candidate against the CPU and records which actually won.
     """
-    return {"cpu": 0, "igpu": 1, "npu": 2}.get(target.kind, 3)
+    return {"dgpu": 0, "igpu": 1, "npu": 2, "cpu": 3}.get(target.kind, 4)

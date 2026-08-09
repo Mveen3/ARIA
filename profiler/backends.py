@@ -43,7 +43,7 @@ _CATALOGUE = [
 def _onnxruntime_providers() -> tuple[str, ...]:
     """Best-effort list of ONNX Runtime execution providers, if importable."""
     try:
-        import onnxruntime as ort  # noqa: PLC0415 (import is intentionally lazy)
+        import onnxruntime as ort
 
         return tuple(ort.get_available_providers())
     except Exception:  # pragma: no cover - defensive; ORT import can fail many ways

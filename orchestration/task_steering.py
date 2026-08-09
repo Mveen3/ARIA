@@ -1,13 +1,11 @@
-"""Task steering (Architecture §25).
+"""Task steering — a system-instruction and sampling profile per turn.
 
-"The Orchestrator selects a task profile per turn from query intent and retrieved-
-context shape (grounded coding, faithful document answer, long-form synthesis,
-general). Steering is achieved through system-instruction and decoding-policy
-selection by default." On classes without task adapters (C0 here) prompt-based
-steering alone applies (§21).
-
-Each profile picks a system-instruction fragment and sampling parameters — e.g.
-grounded coding runs cooler (more deterministic) than long-form synthesis.
+The Orchestrator picks a profile from the query's intent and the shape of the
+retrieved context: grounded coding, faithful document answer, machine
+troubleshooting, long-form synthesis, or general. Steering is prompt- and
+decoding-policy based; each profile pairs an instruction fragment with sampling
+parameters, so grounded coding runs cooler (more deterministic) than open-ended
+synthesis.
 """
 
 from __future__ import annotations
@@ -45,21 +43,44 @@ _SYNTHESIS = TaskProfile(
     "Produce a well-structured, thorough synthesis. Organize the answer clearly.",
     temperature=0.5, top_p=0.95)
 
+_SYSTEM = TaskProfile(
+    "machine-troubleshooting",
+    "The user is asking about this computer. Find out what is actually true "
+    "before answering: use system_report for live state, read the relevant "
+    "configuration or log file, and search the web when the answer depends on "
+    "something specific to a package, driver or kernel version. Quote the output "
+    "you saw. When you propose a fix, say what it changes and what it risks; "
+    "prefer the smallest reversible step.",
+    temperature=0.2, top_p=0.9)
+
 _GENERAL = TaskProfile(
     "general",
     "Answer concisely and correctly.",
     temperature=0.4, top_p=0.9)
 
 _CODE_HINT = re.compile(
-    r"\b(code|function|class|bug|error|implement|refactor|test|run|script|"
-    r"stack ?trace|compile|def |import )\b|[A-Za-z0-9_]+\(|\.\w{1,4}\b", re.I)
+    r"\b(code|function|class|bug|implement|refactor|test|script|"
+    r"stack ?trace|compile|def |import )\b|[A-Za-z0-9_]+\(", re.IGNORECASE)
+_SYSTEM_HINT = re.compile(
+    r"\b(my (laptop|machine|pc|computer|system)|this (laptop|machine|pc|computer)|"
+    r"cpu|gpu|ram|memory|disk|ssd|partition|driver|kernel|boot|bios|uefi|grub|"
+    r"wifi|wi-?fi|bluetooth|network|dns|battery|charging|fan|overheat|throttl|"
+    r"temperature|systemd|service|daemon|journalctl|dmesg|apt|dpkg|snap|flatpak|"
+    r"package|install(ed)?|update|upgrade|crash(ed|ing)?|freeze|freezing|slow|"
+    r"not working|won'?t (start|boot|connect)|permission denied|mount|udev|"
+    r"nvidia|amdgpu|pulseaudio|pipewire|audio|sound|display|screen|resolution)\b",
+    re.IGNORECASE)
 _SYNTH_HINT = re.compile(
     r"\b(summari|explain in detail|write an? (essay|article|report)|overview|"
-    r"compare|design|architecture|walk me through)\b", re.I)
+    r"compare|design|architecture|walk me through)\b", re.IGNORECASE)
 
 
 def select_profile(query: str, *, has_retrieved_context: bool) -> TaskProfile:
     q = query.strip()
+    # Machine questions come first: "why does my laptop throttle" mentions no
+    # code but is answered by live system state, not by the index.
+    if _SYSTEM_HINT.search(q):
+        return _SYSTEM
     if _CODE_HINT.search(q):
         return _CODING
     if has_retrieved_context:

@@ -39,27 +39,67 @@ class InferenceEngine:
         self._loaded = False
 
     def load(self) -> ModelMetadata:
-        """Resolve (verify) the plan's tier model and load it under the plan."""
+        """Resolve (verify) the plan's tier model and load it under the plan.
+
+        The device pin is applied first and unconditionally. It is a no-op once
+        llama.cpp has been imported, so this has to happen before the registry
+        resolve or any other code path touches the library.
+        """
+        from .devices import apply_device_env
+
+        apply_device_env(self._plan.routing.device_env)
+
         model_path = self._registry.resolve(self._plan.generation.tier)
         meta = self._gw.load_model(
             model_path=model_path,
             context_length=self._plan.context.context_length,
             threads=self._plan.thread_count,
-            gpu_layers=self._plan.routing.igpu_offload_layers,   # 0 on CPU path
-            kv_cache_budget_bytes=self._plan.budget.kv_cache_bytes,
+            gpu_layers=self._plan.routing.gpu_layers,
+            kv_cache_budget_bytes=self._prefix_cache_budget(),
         )
         self._loaded = True
         if self._plan.features.speculative_decoding:
             self._enable_speculative()
         return meta
 
-    def _enable_speculative(self, draft_tier: str = "XS") -> None:
-        """Attach a draft model when the Session Plan enables speculation (§21).
+    def _prefix_cache_budget(self) -> int:
+        """KV-cache budget for the Prefix-KV cache — zero when it would lose.
 
-        The plan only turns this on after Phase 8 measured a net gain here, so
-        this is the point where that decision becomes real. Any problem (draft not
-        provisioned, tokenizer mismatch) degrades silently to plain decoding —
-        speculation is an optimization, never a requirement.
+        The cache exists to avoid re-running the transformer over the stable
+        prefix. That is a clear win when prefill is slow, which is the CPU case
+        it was designed for. On a GPU it is not, and measuring it on this
+        hardware (RTX 3050, 1139-token prefix, 8192 context) showed why:
+
+            restoring a cached prefix   523 ms
+            recomputing it from scratch 486 ms
+            saving it in the first place +722 ms
+
+        So a cache *hit* was already slower than the work it avoided. The cost
+        is worse than the latency, though. llama.cpp's save_state allocates a
+        buffer for the whole context window — 302 MiB at 8192 tokens — copies it
+        twice more into Python bytes, and does that on every miss. Across ten
+        chat turns resident memory went 1.1 GiB → 6.2 GiB and never came back,
+        which on a 16 GiB laptop with a browser open is the segfault users were
+        hitting after a handful of messages. With the cache off the same ten
+        turns held flat at 2.2 GiB.
+
+        The saving is real on a CPU-bound machine, so this is a routing
+        decision, not a deletion.
+        """
+        if self._plan.routing.device_kind != "cpu":
+            return 0
+        return self._plan.budget.kv_cache_bytes
+
+    def _enable_speculative(self, draft_tier: str = "XS") -> None:
+        """Attach a draft model when the Session Plan enables speculation.
+
+        Any problem (draft not provisioned, tokenizer mismatch, no room on the
+        device) degrades silently to plain decoding — speculation is an
+        optimization, never a requirement.
+
+        The draft runs on the CPU even when the target is on a GPU: on a card
+        with a few GiB of VRAM the draft's weights would come straight out of the
+        target's budget, and losing target layers to gain a draft is a bad trade.
         """
         from .gguf_backend import GGUFBackend
 
@@ -72,7 +112,7 @@ class InferenceEngine:
             draft.load(str(draft_path),
                        context_length=self._plan.context.context_length,
                        threads=self._plan.thread_count,
-                       gpu_layers=self._plan.routing.igpu_offload_layers)
+                       gpu_layers=0)
             self._gw.enable_speculative(draft)
             self._draft = draft
         except Exception:

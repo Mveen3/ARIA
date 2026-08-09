@@ -57,11 +57,17 @@ class TuningReport:
         }
 
     def decisions(self) -> dict[str, bool]:
-        """The measured feature gates: {extension_name: enabled}."""
-        return {r.name: r.enabled for r in self.results}
+        """The measured feature gates: {extension_name: enabled}.
+
+        Only results that were actually measured are reported. An extension that
+        could not be benchmarked (its model was missing, there was no index yet)
+        must fall back to the capability-based default rather than be recorded as
+        a loss it never had the chance to avoid.
+        """
+        return {r.name: r.enabled for r in self.results if r.measured}
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "TuningReport":
+    def from_dict(cls, d: dict[str, Any]) -> TuningReport:
         return cls(
             schema_version=d["schema_version"],
             generated_at=d["generated_at"],

@@ -1,35 +1,36 @@
-"""Model Registry (Architecture §20).
+"""Model Registry — the authority on model artifacts.
 
-The authority on model artifacts. It resolves a role/tier to a concrete, verified
-file and enforces the supply-chain invariant:
+It resolves a role/tier to a concrete, verified file and enforces the
+supply-chain invariant:
 
     No model file is loaded that has not passed integrity verification.
-    Downloads occur only during explicit provisioning, never at request time.
+    Downloads occur only during setup, never in the middle of answering.
 
-Verification is SHA-256 against the hash pinned in the manifest (§20). A file
-that fails verification is rejected and never returned to the Gateway. Downloads
-use only the Python standard library (urllib) and hit Hugging Face's resolve
-endpoint — the single, explicit, user-initiated network step the whole system
-permits (§2, §28). Airgap mode forbids the download entirely.
+Verification is SHA-256 against the hash pinned in the manifest. A file that
+fails verification is rejected and never returned to the Gateway. Downloads use
+only the Python standard library (urllib) and hit Hugging Face's resolve
+endpoint.
 """
 
 from __future__ import annotations
 
 import hashlib
-import sys
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
+from runtime import paths
+from runtime.console import console
+
 from .manifest import (
     GENERATION_MODELS,
     ManifestEntry,
     entry_for_embedding,
+    entry_for_reranker,
     entry_for_tier,
 )
 
-MODELS_DIR = Path("data") / "models"
 _CHUNK = 1024 * 1024  # 1 MiB streaming chunks
 _MAX_ATTEMPTS = 6
 _TIMEOUT = 120
@@ -44,9 +45,8 @@ class NotProvisionedError(RuntimeError):
 
 
 class ModelRegistry:
-    def __init__(self, models_dir: Path | str = MODELS_DIR, *, airgap: bool = False):
-        self._dir = Path(models_dir)
-        self._airgap = airgap
+    def __init__(self, models_dir: Path | str | None = None):
+        self._dir = Path(models_dir) if models_dir else paths.models_dir()
 
     # ------------------------------------------------------------------ paths
     def local_path(self, entry: ManifestEntry) -> Path:
@@ -59,6 +59,9 @@ class ModelRegistry:
 
     def is_embedding_provisioned(self, model_id: str) -> bool:
         return self._entry_provisioned(entry_for_embedding(model_id))
+
+    def is_reranker_provisioned(self, model_id: str) -> bool:
+        return self._entry_provisioned(entry_for_reranker(model_id))
 
     def _entry_provisioned(self, entry: ManifestEntry | None) -> bool:
         if entry is None:
@@ -77,17 +80,24 @@ class ModelRegistry:
         return self._provision_entry(entry, progress=progress)
 
     def provision_embedding(self, model_id: str, *, progress: bool = True) -> Path:
-        """Provision the pinned embedding model (§13, §20)."""
+        """Provision the pinned embedding model."""
         entry = entry_for_embedding(model_id)
         if entry is None:
             raise NotProvisionedError(f"No manifest entry for embedding '{model_id}'.")
         return self._provision_entry(entry, progress=progress)
 
+    def provision_reranker(self, model_id: str, *, progress: bool = True) -> Path:
+        """Provision the pinned cross-encoder reranker."""
+        entry = entry_for_reranker(model_id)
+        if entry is None:
+            raise NotProvisionedError(f"No manifest entry for reranker '{model_id}'.")
+        return self._provision_entry(entry, progress=progress)
+
     def _provision_entry(self, entry: ManifestEntry, *, progress: bool = True) -> Path:
         """Ensure a manifest entry's file is present and verified; download if needed.
 
-        This is the ONLY method that may touch the network, and only outside
-        airgap mode. Returns the verified local path.
+        This is the only method that fetches anything. Returns the verified local
+        path.
         """
         path = self.local_path(entry)
 
@@ -96,19 +106,12 @@ class ModelRegistry:
             if self._sha256(path) == entry.sha256:
                 return path
             # Corrupt / wrong file: remove and re-fetch.
-            if progress:
-                print(f"[registry] existing {entry.filename} failed verification; refetching.",
-                      file=sys.stderr)
+            console.detail(f"{entry.filename} failed verification; refetching.")
             path.unlink()
-
-        if self._airgap:
-            raise NotProvisionedError(
-                f"'{entry.filename}' is not provisioned and airgap mode forbids "
-                "downloading. Provision it on a networked machine first.")
 
         self._download(entry, path, progress=progress)
 
-        # Verify BEFORE the file is ever usable (§20).
+        # Verify BEFORE the file is ever usable.
         actual = self._sha256(path)
         if actual != entry.sha256:
             path.unlink(missing_ok=True)
@@ -116,23 +119,29 @@ class ModelRegistry:
                 f"Integrity check FAILED for {entry.filename}:\n"
                 f"  expected {entry.sha256}\n  actual   {actual}\n"
                 "File rejected and deleted; it will never be loaded.")
-        if progress:
-            print(f"[registry] verified {entry.filename} (sha256 OK).", file=sys.stderr)
+        console.detail(f"verified {entry.filename} (sha256 OK).")
         return path
 
     # ---------------------------------------------------------------- resolve
     def resolve(self, tier: str) -> Path:
-        """Return the verified local path for a generation tier, or refuse (§20)."""
+        """Return the verified local path for a generation tier, or refuse."""
         entry = entry_for_tier(tier)
         if entry is None:
             raise NotProvisionedError(f"No manifest entry for tier '{tier}'.")
         return self._resolve_entry(entry)
 
     def resolve_embedding(self, model_id: str) -> Path:
-        """Return the verified local path for the pinned embedding model (§20)."""
+        """Return the verified local path for the pinned embedding model."""
         entry = entry_for_embedding(model_id)
         if entry is None:
             raise NotProvisionedError(f"No manifest entry for embedding '{model_id}'.")
+        return self._resolve_entry(entry)
+
+    def resolve_reranker(self, model_id: str) -> Path:
+        """Return the verified local path for the pinned cross-encoder."""
+        entry = entry_for_reranker(model_id)
+        if entry is None:
+            raise NotProvisionedError(f"No manifest entry for reranker '{model_id}'.")
         return self._resolve_entry(entry)
 
     def _resolve_entry(self, entry: ManifestEntry) -> Path:
@@ -163,10 +172,7 @@ class ModelRegistry:
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_suffix(dest.suffix + ".part")
         total = entry.size_bytes
-
-        if progress:
-            print(f"[registry] downloading {entry.filename} "
-                  f"({total / 2**30:.2f} GiB) from {entry.repo} …", file=sys.stderr)
+        report = self.progress_hook if progress else None
 
         for attempt in range(1, _MAX_ATTEMPTS + 1):
             have = tmp.stat().st_size if tmp.exists() else 0
@@ -190,31 +196,51 @@ class ModelRegistry:
                                 break
                             out.write(chunk)
                             done += len(chunk)
-                            if progress and total:
+                            if report and total:
                                 pct = int(done * 100 / total)
                                 if pct != last_pct:
-                                    print(f"\r[registry]   {pct:3d}%  "
-                                          f"{done / 2**30:.2f}/{total / 2**30:.2f} GiB",
-                                          end="", file=sys.stderr, flush=True)
+                                    report(f"downloading {entry.filename} — {pct}% "
+                                           f"({done / 2**30:.2f}/{total / 2**30:.2f} GiB)")
                                     last_pct = pct
-                if progress:
-                    print("", file=sys.stderr)
                 if tmp.stat().st_size >= total:
                     break
             except (TimeoutError, urllib.error.URLError, ConnectionError) as exc:
-                if progress:
-                    print(f"\n[registry]   interrupted ({exc}); "
-                          f"resuming (attempt {attempt}/{_MAX_ATTEMPTS})…", file=sys.stderr)
+                if report:
+                    report(f"download interrupted ({exc}); resuming "
+                           f"(attempt {attempt}/{_MAX_ATTEMPTS})")
                 if attempt == _MAX_ATTEMPTS:
                     raise
                 time.sleep(min(2 ** attempt, 20))
 
         tmp.replace(dest)
 
-    @staticmethod
-    def _sha256(path: Path) -> str:
-        h = hashlib.sha256()
+    def _sha256(self, path: Path) -> str:
+        """SHA-256 of a file, memoized per (path, size, mtime) for this process.
+
+        Verification is not cheap on a multi-gigabyte model, and it runs on every
+        resolve. Caching within a single process keeps the guarantee intact — the
+        key changes the moment the file does — while a session that loads the
+        model, a draft and an encoder no longer spends half a minute re-reading
+        files it hashed seconds ago.
+        """
+        try:
+            stat = path.stat()
+        except OSError:
+            return ""
+        key = (str(path), stat.st_size, stat.st_mtime_ns)
+        cached = _HASH_CACHE.get(key)
+        if cached:
+            return cached
+        digest = hashlib.sha256()
         with path.open("rb") as fh:
             for block in iter(lambda: fh.read(_CHUNK), b""):
-                h.update(block)
-        return h.hexdigest()
+                digest.update(block)
+        _HASH_CACHE[key] = digest.hexdigest()
+        return _HASH_CACHE[key]
+
+    # Progress reporting is injected so the registry never decides how output
+    # looks; setup points this at its live status line.
+    progress_hook = staticmethod(lambda message: console.detail(message))
+
+
+_HASH_CACHE: dict[tuple[str, int, int], str] = {}

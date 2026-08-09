@@ -153,7 +153,7 @@ class CalibrationRecord:
         return dataclasses.asdict(self)
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "CalibrationRecord":
+    def from_dict(cls, d: dict[str, Any]) -> CalibrationRecord:
         """Rebuild a record from its ``to_dict`` form (used for cache reloads)."""
         return cls(
             schema_version=d["schema_version"],

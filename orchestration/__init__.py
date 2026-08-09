@@ -1,19 +1,21 @@
-"""Orchestration Layer (Architecture §25–§26, Build Order Phase 6).
+"""Orchestration Layer — the reason-act loop, its tools, and the safety gate.
 
-Composes inference (Phase 4), retrieval (Phase 5), and a bounded tool set into
-assistant behavior. A reason–act (ReAct) loop lets the model reason, call a tool,
-observe the result, and repeat until it emits a final answer or hits the per-turn
-step limit (§25). Every model-proposed side effect passes through an
-OS-enforced Execution Sandbox (§26, §29) — the trust boundary between model output
-and the host.
+Composes inference and retrieval into assistant behaviour: the model reasons,
+calls a tool, observes the result, and repeats until it answers or hits the
+per-turn step limit.
+
+The trust boundary is :mod:`orchestration.safety`. Every action the model
+proposes is classified before it runs, and anything that would change the
+machine is suspended until the user approves it.
 
 Public entry points:
 
-    from orchestration import Orchestrator, Sandbox, ToolRegistry
+    from orchestration import Executor, Orchestrator, ToolRegistry, safety
 """
 
+from . import safety
+from .executor import Executor
 from .orchestrator import Orchestrator
-from .sandbox import Sandbox
 from .tools import ToolRegistry
 
-__all__ = ["Orchestrator", "Sandbox", "ToolRegistry"]
+__all__ = ["Executor", "Orchestrator", "ToolRegistry", "safety"]

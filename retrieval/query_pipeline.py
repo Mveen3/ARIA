@@ -23,7 +23,7 @@ _SNAKE_OR_CAMEL = re.compile(r"[A-Za-z0-9]_[A-Za-z0-9]|[a-z][A-Z]")
 _LOCATOR = re.compile(r"\b(line|lines|section|chapter|page|§)\s*\d|\.\w{1,4}\b")
 _COMPARISON = re.compile(
     r"\b(vs|versus|compare|comparison|difference|differ|trade-?off|"
-    r"why|how does|pros and cons|better|advantage|disadvantage)\b", re.I)
+    r"why|how does|pros and cons|better|advantage|disadvantage)\b", re.IGNORECASE)
 
 
 def classify(query: str) -> str:

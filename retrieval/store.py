@@ -12,14 +12,21 @@ import json
 import re
 from pathlib import Path
 
+from runtime import paths as _paths
+
 from .models import Chunk, IndexStamp
 
-INDEX_ROOT = Path("data") / "index"
+
+def index_root() -> Path:
+    """Absolute index root. Resolved per call so ARIA_HOME is always honoured
+    and a process launched from another directory still finds its indices."""
+    return _paths.index_dir()
 _META = "chunks.jsonl"
 _FINGERPRINTS = "fingerprints.json"
+_FILESTAT = "filestat.json"
 _STAMP = "stamp.json"
 
-# An index name is a single directory component under INDEX_ROOT, never a path.
+# An index name is a single directory component under the index root, never a path.
 # Without this, a name like "../../x" would place (and later delete) index files
 # anywhere on disk — the name reaches the store straight from the CLI.
 _VALID_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -40,7 +47,7 @@ def validate_index_name(name: str) -> str:
 
 class IndexStore:
     def __init__(self, name: str = "default"):
-        self.dir = INDEX_ROOT / validate_index_name(name)
+        self.dir = index_root() / validate_index_name(name)
 
     def exists(self) -> bool:
         return (self.dir / _STAMP).exists()
@@ -59,6 +66,18 @@ class IndexStore:
         with path.open(encoding="utf-8") as fh:
             return [Chunk.from_dict(json.loads(line)) for line in fh if line.strip()]
 
+    def count_chunks(self) -> int:
+        """How many chunks are indexed, without parsing any of them.
+
+        A no-op refresh still wants to report the index size, and deserializing
+        17 500 JSON records to count them takes seconds.
+        """
+        path = self.dir / _META
+        if not path.exists():
+            return 0
+        with path.open("rb") as fh:
+            return sum(1 for line in fh if line.strip())
+
     # -------------------------------------------------------- fingerprints
     def write_fingerprints(self, fp: dict[str, str]) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -69,6 +88,23 @@ class IndexStore:
         if not path.exists():
             return {}
         return json.loads(path.read_text(encoding="utf-8"))
+
+    # ---------------------------------------------------------- file states
+    # `mtime_ns:size` per indexed path. Distinct from the fingerprints above:
+    # those answer "is re-embedding needed?" exactly, this answers "might this
+    # have changed?" in microseconds. See retrieval.freshness.
+    def write_file_states(self, states: dict[str, str]) -> None:
+        self.dir.mkdir(parents=True, exist_ok=True)
+        (self.dir / _FILESTAT).write_text(json.dumps(states, indent=0), encoding="utf-8")
+
+    def read_file_states(self) -> dict[str, str]:
+        path = self.dir / _FILESTAT
+        if not path.exists():
+            return {}
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
 
     # --------------------------------------------------------------- stamp
     def write_stamp(self, stamp: IndexStamp) -> None:

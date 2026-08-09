@@ -1,18 +1,21 @@
-"""GGUF backend via llama.cpp (Architecture §19, mandatory backend).
+"""GGUF backend via llama.cpp — the one backend a complete ARIA needs.
 
-The one backend a complete ARIA needs. Wraps llama-cpp-python (CPU build) behind
-the Backend Contract. It reads *real* model metadata from the GGUF header — the
-values Phase 3 could only estimate — and exposes the low-level eval/sample/state
-surface the Gateway builds Prefix-KV caching and streaming on.
+Wraps llama-cpp-python behind the Backend Contract. It reads *real* model
+metadata from the GGUF header — the values the Resource Manager could only
+estimate — and exposes the low-level eval/sample/state surface the Gateway
+builds Prefix-KV caching and streaming on.
 
-CPU-only for this phase (``gpu_layers=0``), matching the spec's "CPU path first"
-build order and the Session Plan's routing. A Vulkan/iGPU build slots in behind
-this same class later without changing the Gateway.
+Device selection happens **before** this class is ever imported: ggml fixes its
+device list when the shared library loads, so :mod:`inference.devices` pins the
+chosen GPU through the environment first. By the time a model is loaded here,
+"device 0" means exactly one thing.
 """
 
 from __future__ import annotations
 
 from typing import Any
+
+from runtime.console import quiet_native_stderr
 
 from .backend_base import Backend
 from .models import ModelMetadata
@@ -21,17 +24,12 @@ from .models import ModelMetadata
 class GGUFBackend(Backend):
     """The mandatory GGUF backend.
 
-    ``gpu_layers > 0`` offloads that many transformer layers to the accelerator —
-    which only does anything if the installed llama.cpp build has an accelerator
-    path compiled in (Vulkan for the iGPU, Phase 8). On a CPU-only build the
-    parameter is inert, which is why :meth:`supports_gpu_offload` exists: the
-    Resource Manager must not plan an offload the runtime cannot honour (§10
-    accelerator rule).
+    ``gpu_layers > 0`` offloads that many transformer layers to the pinned
+    device, which only does anything if the installed llama.cpp build has a GPU
+    path compiled in. On a CPU-only build the parameter is inert, which is why
+    :meth:`supports_gpu_offload` exists: the Resource Manager must not plan an
+    offload the runtime cannot honour.
     """
-
-    # Accelerator index to offload to. 0 is the integrated GPU on the target
-    # hardware; a discrete GPU (if present) is out of scope for ARIA (§5).
-    igpu_device_index: int = 0
 
     def __init__(self) -> None:
         self._llm: Any = None
@@ -39,17 +37,24 @@ class GGUFBackend(Backend):
 
     @staticmethod
     def supports_gpu_offload() -> bool:
-        """True if this llama.cpp build can actually offload layers (§19)."""
-        try:
-            import llama_cpp
+        """True if this llama.cpp build can actually offload layers.
 
-            return bool(llama_cpp.llama_supports_gpu_offload())
+        The *call* has to be inside the quiet block, not just the import: asking
+        llama.cpp whether it can offload is what makes ggml initialize its
+        backend registry, and that is what prints the Vulkan banner to fd 2.
+        """
+        try:
+            with quiet_native_stderr():
+                import llama_cpp
+
+                return bool(llama_cpp.llama_supports_gpu_offload())
         except Exception:
             return False
 
     def load(self, model_path: str, *, context_length: int, threads: int,
              gpu_layers: int, lora_path: str | None = None) -> None:
-        from llama_cpp import Llama  # lazy: only needed when actually loading
+        with quiet_native_stderr():
+            from llama_cpp import Llama  # lazy: only needed when actually loading
 
         # Never request offload a build cannot perform — it would silently run on
         # CPU while the plan believed otherwise.
@@ -61,19 +66,20 @@ class GGUFBackend(Backend):
             n_ctx=context_length,
             n_threads=threads,
             n_gpu_layers=gpu_layers,
-            # ARIA targets the INTEGRATED GPU only (§5: discrete GPUs have private
-            # VRAM and are out of scope). llama.cpp's DEFAULT split mode spreads
-            # layers across EVERY visible device — on a laptop with both an iGPU
-            # and a discrete GPU that would silently recruit the dGPU. So we pin a
-            # single device: split_mode=NONE + main_gpu=<iGPU index>.
+            # One device, chosen deliberately. llama.cpp's default split mode
+            # spreads layers across every visible device, which on a laptop with
+            # both an iGPU and a discrete card produces a split nobody asked for
+            # and a decode rate bounded by the slower half. The device itself was
+            # already narrowed to one by the visible-devices pin.
             split_mode=0,                      # LLAMA_SPLIT_MODE_NONE
-            main_gpu=self.igpu_device_index,
+            main_gpu=0,
             logits_all=False,
             verbose=False,
         )
-        if lora_path:                       # task adapter (§21)
+        if lora_path:                       # task adapter
             kwargs["lora_path"] = lora_path
-        self._llm = Llama(**kwargs)
+        with quiet_native_stderr():
+            self._llm = Llama(**kwargs)
         self._lora_path = lora_path
 
     def unload(self) -> None:

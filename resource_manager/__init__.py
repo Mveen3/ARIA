@@ -1,4 +1,4 @@
-"""Resource Manager (Architecture §12–§17, Build Order Phase 3).
+"""Resource Manager — what to run, and how much of it.
 
 Converts ground truth — the Capability Profile (Phase 1) and Calibration Record
 (Phase 2) — plus policy configuration into two concrete plans:

@@ -12,7 +12,7 @@ or configured fractions (budget); nothing is assumed.
 from __future__ import annotations
 
 from calibration.models import CalibrationRecord, TierEstimate
-from calibration.slo import class_rank, slo_for
+from calibration.slo import slo_for
 from profiler.models import CapabilityProfile
 
 from .config import ResourceConfig
@@ -21,7 +21,6 @@ from .model_specs import arch_for, kv_footprint_bytes
 from .models import (
     ContextChoice,
     DeviceRouting,
-    FeatureGates,
     GenerationChoice,
     MemoryBudget,
 )
@@ -40,11 +39,24 @@ def select_generation(
     capability_class: str,
     *,
     max_tier: str | None = None,
+    prefer: str = "balanced",
+    device_capacity_bytes: int = 0,
 ) -> GenerationChoice:
-    """Largest tier whose quantized_size·safety fits the generation budget AND
-    whose estimated sustained decode meets the class decode SLO; degrade per §15
-    if none qualifies. ``max_tier`` caps the candidate set (used by the
-    degradation ladder to drop a tier)."""
+    """Choose the generation tier.
+
+    Three constraints, in order of how much they can be trusted:
+
+    1. **RAM.** The quantized weights times a safety factor must fit the
+       generation budget. Always binding.
+    2. **The device.** ``device_capacity_bytes`` is what the chosen GPU can hold
+       once scratch and the encoders have their share. A tier that exceeds it
+       still *runs* — partially offloaded — but decodes at CPU speed, so
+       "balanced" and "fastest" stay inside it and only "capable" spends it.
+    3. **The decode target.** Applied only when the estimates come from a real
+       measurement on this machine. Before that they are a CPU roofline, and on
+       a GPU machine they are wrong by an order of magnitude — gating on them is
+       how a laptop that runs a 3B model at 61 tok/s was given a 1.5B one.
+    """
     gen_budget_gib = budget.generation_bytes / GIB
     slo = slo_for(capability_class)
     decode_floor = slo.decode_min_tok_s if slo else 0.0
@@ -55,30 +67,46 @@ def select_generation(
         if max_tier in names:
             tiers = tiers[: names.index(max_tier) + 1]
 
+    # Are the throughput numbers worth anything yet?
+    measured_basis = any(
+        t.measured or t.method.startswith("derived-from-measured") for t in tiers)
+
     def fits(t: TierEstimate) -> bool:
         return (t.quantized_gib * config.safety_factor) <= gen_budget_gib
 
+    def fits_device(t: TierEstimate) -> bool:
+        return (not device_capacity_bytes
+                or t.quantized_gib * GIB <= device_capacity_bytes)
+
     def meets_slo(t: TierEstimate) -> bool:
+        if not measured_basis:
+            return True             # unmeasured roofline: not evidence of anything
         return t.est_decode_tok_s is not None and t.est_decode_tok_s >= decode_floor
 
     fitting = [t for t in tiers if fits(t)]
-    fitting_and_slo = [t for t in fitting if meets_slo(t)]
+    qualified = [t for t in fitting if meets_slo(t)]
+    on_device = [t for t in qualified if fits_device(t)]
 
-    if fitting_and_slo:
-        chosen = fitting_and_slo[-1]          # largest fitting tier meeting the SLO
-        note = "Largest fitting tier meeting the class decode SLO."
-        meets = True
-        does_fit = True
+    if on_device and prefer != "capable":
+        chosen = on_device[-1]
+        note = ("Largest tier that fits entirely on the selected device"
+                + (" and meets the decode target." if measured_basis else "."))
+        meets, does_fit = True, True
+    elif qualified:
+        chosen = qualified[-1]
+        note = ("Largest tier the memory budget allows; it does not fit the device "
+                "entirely, so part of it runs on the CPU."
+                if device_capacity_bytes and not fits_device(chosen)
+                else "Largest tier the memory budget allows.")
+        meets, does_fit = True, True
     elif fitting:
-        chosen = fitting[-1]                   # largest fitting tier (SLO missed → degraded)
-        note = "Largest fitting tier; decode SLO not met by estimate (degraded)."
-        meets = False
-        does_fit = True
+        chosen = fitting[-1]
+        note = "Largest fitting tier; measured decode is below the class target."
+        meets, does_fit = False, True
     else:
-        chosen = tiers[0]                       # smallest tier; does not even fit
+        chosen = tiers[0]
         note = "No tier fits the generation budget; smallest selected (degradation required)."
-        meets = meets_slo(chosen)
-        does_fit = False
+        meets, does_fit = meets_slo(chosen), False
 
     return GenerationChoice(
         tier=chosen.tier,
@@ -103,17 +131,33 @@ def select_context(
     capability_class: str,
     *,
     max_context_cap: int | None = None,
+    device_kv_budget_bytes: int = 0,
 ) -> ContextChoice:
-    """Largest allowed context satisfying BOTH the KV-memory and TTFT-latency
-    constraints (§15). ``max_context_cap`` lets the degradation ladder force a
-    lower ceiling."""
+    """Largest allowed context satisfying both the KV-memory and latency limits.
+
+    ``max_context_cap`` lets the degradation ladder force a lower ceiling.
+    ``device_kv_budget_bytes`` is the VRAM actually left for the KV cache once
+    the weights and encoders have their share; when generation runs on a
+    discrete GPU that is the binding constraint, and sizing the context from
+    system RAM instead is how a context gets chosen that the card cannot hold.
+    """
     arch = arch_for(tier)
     kv_budget = kv_budget_bytes(budget, config.kv_margin)
+    if device_kv_budget_bytes:
+        kv_budget = min(kv_budget, device_kv_budget_bytes)
     slo = slo_for(capability_class)
     ttft_budget = slo.ttft_max_s if slo else None
 
     est = _estimate_for(record, tier)
     prefill = est.est_prefill_tok_s if est else None
+
+    # Only let time-to-first-token veto a context length when the prefill figure
+    # came from a real measurement. Before that it is a CPU roofline, and on a
+    # GPU machine it is wrong by more than an order of magnitude — it declared
+    # every context unreachable and pinned the window to its 2048-token floor on
+    # a card that prefills at several thousand tokens a second.
+    trust_latency = bool(est and (est.measured
+                                  or est.method.startswith("derived-from-measured")))
 
     allowed = [c for c in sorted(config.allowed_context_lengths)
                if max_context_cap is None or c <= max_context_cap]
@@ -130,6 +174,8 @@ def select_context(
         return kv_bytes(ctx) <= kv_budget
 
     def ttft_ok(ctx: int) -> bool:
+        if not trust_latency:
+            return True
         t = ttft(ctx)
         return ttft_budget is None or (t is not None and t <= ttft_budget)
 
@@ -141,11 +187,16 @@ def select_context(
     else:
         mem_only = [c for c in allowed if mem_ok(c)]
         if mem_only:
-            # TTFT is unmeetable at every context (slow prefill): pick the
-            # SMALLEST memory-fitting context to minimize the TTFT violation,
-            # matching §15's "reduce context to help TTFT" intent.
-            chosen = min(mem_only)
-            note = "TTFT SLO unmeetable at any context; smallest memory-fitting context chosen."
+            # Latency is unmeetable at every window (slow prefill). Shrink to
+            # help, but never below the window the assistant's own prompt needs:
+            # a context too small to hold the prompt does not make ARIA slower,
+            # it makes every turn fail. A model this slow should be swapped for
+            # a smaller one instead, which is what setup's step-down does.
+            floor = min((c for c in mem_only if c >= config.min_working_context),
+                        default=max(mem_only))
+            chosen = floor
+            note = ("Latency target unmeetable at any context; using the smallest "
+                    "window that still holds the assistant's own prompt.")
             meets_ttft = ttft_ok(chosen)
         else:
             chosen = min(allowed)
@@ -183,100 +234,71 @@ def resolve_threads(profile: CapabilityProfile, config: ResourceConfig) -> int:
 
 
 # --------------------------------------------------------------------------- #
-# Device routing (§15)                                                        #
+# Device routing                                                              #
 # --------------------------------------------------------------------------- #
 def resolve_routing(
-    profile: CapabilityProfile,
-    igpu_measured_beneficial: bool | None = None,
-) -> DeviceRouting:
-    """Route each compute-heavy component to its measured-preferred target (§15).
-
-    Three conditions must all hold before anything is offloaded to the iGPU:
-      1. the host actually has an integrated GPU,
-      2. the installed backend build can drive it (§10 accelerator rule — a plan
-         must never specify an offload the runtime would silently ignore), and
-      3. Phase 8 measured a real gain here (§32 measured benefit).
-    """
-    cpu = "CPU"
-    igpu_present = profile.integrated_gpu.present
-
-    try:
-        from inference.gguf_backend import GGUFBackend
-
-        backend_can_offload = GGUFBackend.supports_gpu_offload()
-    except Exception:
-        backend_can_offload = False
-
-    use_igpu = bool(igpu_present and backend_can_offload and igpu_measured_beneficial)
-
-    if use_igpu:
-        gpu = f"iGPU ({profile.integrated_gpu.vendor})"
-        # Offload every layer: on a unified-memory host the weights are charged to
-        # the same budget either way (§15), so partial offload buys nothing.
-        layers = 99
-        note = ("Generation offloaded to the integrated GPU: measured faster here "
-                "(§15 routing by measured preference, §32 measured benefit).")
-        prefill = decode = gpu
-    else:
-        layers = 0
-        prefill = decode = cpu
-        if igpu_present and not backend_can_offload:
-            note = ("iGPU present but the installed llama.cpp build has no "
-                    "accelerator path; routing to CPU rather than planning an "
-                    "offload the runtime would ignore (§10).")
-        elif igpu_present:
-            note = ("iGPU usable but not measured beneficial (or not yet tuned); "
-                    "staying on CPU. Run `tune` to measure it.")
-        else:
-            note = "No integrated GPU detected; all components on CPU."
-
-    return DeviceRouting(
-        prefill_target=prefill,
-        decode_target=decode,
-        embedding_target=cpu,          # encoders stay on CPU unless measured better
-        rerank_target=cpu,
-        index_search_target=cpu,       # §15: index search is CPU over mmap
-        igpu_offload_layers=layers,
-        note=note,
-    )
-
-
-# --------------------------------------------------------------------------- #
-# Feature gates (§21, §24)                                                    #
-# --------------------------------------------------------------------------- #
-def _gate(min_class: str, current: str) -> bool:
-    cur = class_rank(current)
-    return cur >= 0 and cur >= class_rank(min_class)
-
-
-def resolve_features(
+    tier: str,
+    *,
     config: ResourceConfig,
-    capability_class: str,
-    measured: dict[str, bool] | None = None,
-) -> FeatureGates:
-    """Resolve optional-feature gates.
+    ram_kv_budget_bytes: int,
+    state=None,
+    survey=None,
+) -> DeviceRouting:
+    """Route generation, and decide the context and encoder placement with it.
 
-    A feature needs BOTH gates to be on (§21, §32):
-      * the Capability Class must meet its minimum, and
-      * where Phase 8 measured it on this host, the measurement must have won.
+    The old rule offloaded only to an integrated GPU, and only if a previous
+    benchmark had voted yes — so a discrete GPU sat idle and a freshly installed
+    ARIA always ran on the CPU. Now the device is chosen up front from what the
+    backend reports, defaulting to the fastest usable one, and setup's
+    measurement is what can *demote* it.
 
-    ``measured`` comes from the tuning report (``benchmark.load_decisions()``).
-    A feature absent from the report is governed by the class gate alone — we do
-    not disable something merely because it has not been benchmarked yet.
+    Context length and encoder placement come back from the same call, because
+    on a small card they are the same decision: KV cache and encoders live in
+    the same VRAM as the weights, and sizing them from system RAM is what pushed
+    a session past the card's capacity.
     """
-    measured = measured or {}
+    from inference.devices import ALL_LAYERS, resolve_placement
+    from inference.manifest import entry_for_tier
 
-    def gate(name: str, min_class: str) -> bool:
-        if not _gate(min_class, capability_class):
-            return False
-        return measured.get(name, True)
+    from .model_specs import arch_for, kv_bytes_per_token
 
-    return FeatureGates(
-        reranking=gate("reranking", config.reranking_min_class),
-        speculative_decoding=gate("speculative_decoding",
-                                  config.speculative_decoding_min_class),
-        adapters=gate("task_adapters", config.adapters_min_class),
-        hyde=gate("hyde", config.hyde_min_class),
-        multi_hop=gate("multi_hop", config.multihop_min_class),
-        code_execution=gate("code_execution", config.code_execution_min_class),
+    entry = entry_for_tier(tier)
+    arch = arch_for(tier)
+    weights = entry.size_bytes if entry else 0
+    n_layers = arch.n_layers if arch else 0
+    per_token = kv_bytes_per_token(arch, config.kv_element_bytes) if arch else 0
+
+    placement = resolve_placement(
+        weights_bytes=weights, n_layers=n_layers, kv_bytes_per_token=per_token,
+        allowed_contexts=config.allowed_context_lengths,
+        ram_kv_budget_bytes=ram_kv_budget_bytes, state=state, survey=survey)
+
+    cpu = "CPU"
+    if placement.device is None:
+        return DeviceRouting(
+            prefill_target=cpu, decode_target=cpu, embedding_target=cpu,
+            rerank_target=cpu, index_search_target=cpu, gpu_layers=0,
+            generation_device=cpu, device_kind="cpu", device_env={},
+            context_length=placement.context_length,
+            kv_budget_bytes=placement.kv_budget_bytes,
+            encoder_gpu_layers=0, note=placement.reason)
+
+    label = placement.device.description
+    layers = (ALL_LAYERS if placement.gpu_layers >= ALL_LAYERS
+              else min(placement.gpu_layers, n_layers))
+    encoder_target = label if placement.encoders_on_device else cpu
+    return DeviceRouting(
+        prefill_target=label,
+        decode_target=label if placement.full_offload else f"{label} + CPU",
+        embedding_target=encoder_target,
+        rerank_target=encoder_target,
+        index_search_target=cpu,        # index search is CPU work over mmap'd files
+        gpu_layers=layers,
+        generation_device=label,
+        device_kind=placement.kind,
+        device_env=placement.env(),
+        context_length=placement.context_length,
+        kv_budget_bytes=placement.kv_budget_bytes,
+        encoder_gpu_layers=(ALL_LAYERS if placement.encoders_on_device else 0),
+        note=placement.reason,
     )

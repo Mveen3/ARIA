@@ -13,15 +13,10 @@ and re-plans rather than failing." The eight rungs are fixed:
     8. Minimal mode: smallest model, minimum context, exact-search retrieval,
        code-execution disabled.
 
-Design decision (documented in PHASE3_TECHNICAL.md): the ladder is driven by the
-**hard memory-fit constraint** — the "degrade, never crash" mandate. Pure SLO
-*misses* are recorded as ``degraded=True`` with reasons but do NOT walk the
-ladder here, because the only SLO inputs available in Phase 3 are the Phase-2
-*roofline estimates* (notably a pessimistic CPU-only prefill/TTFT), and stripping
-a working plan down over an estimate would be wrong. Once Phase 4 supplies
-measured throughput, SLO-triggered degradation (and the runtime watchdog, §17)
-act on real numbers. The ladder itself is fully implemented and unit-tested via
-the memory-fit path.
+The ladder is driven by the **hard memory-fit constraint** — the "degrade, never
+crash" mandate. A missed latency target is recorded as ``degraded=True`` with a
+reason but does not walk the ladder: stripping a working plan down over an
+estimate would be wrong. The memory constraint is not an estimate, so it does.
 """
 
 from __future__ import annotations
@@ -74,6 +69,7 @@ def apply_ladder(
     generation: GenerationChoice,
     context: ContextChoice,
     features: FeatureGates,
+    device_kv_budget_bytes: int = 0,
 ) -> tuple[GenerationChoice, ContextChoice, FeatureGates, tuple[DegradationStep, ...]]:
     """Walk the ladder until the plan hard-fits (or raise CannotFitError).
 
@@ -93,7 +89,8 @@ def apply_ladder(
     def reresolve() -> tuple[GenerationChoice, ContextChoice]:
         g = select_generation(record, budget, config, capability_class, max_tier=tier_cap)
         c = select_context(g.tier, record, budget, config, capability_class,
-                           max_context_cap=context_cap)
+                           max_context_cap=context_cap,
+                           device_kv_budget_bytes=device_kv_budget_bytes)
         return g, c
 
     # Rung 1 — reduce context one step.
@@ -170,6 +167,16 @@ def apply_ladder(
 
 
 def _replace_features(feats: FeatureGates, **changes) -> FeatureGates:
+    """Turn features off, recording *why* so status can explain the difference.
+
+    A feature disabled by the ladder is a memory decision, not a capability
+    decision, and the two read very differently to a user asking "why is
+    reranking off on a machine that supports it?"
+    """
     import dataclasses
 
-    return dataclasses.replace(feats, **changes)
+    reasons = dict(feats.reasons)
+    for name, value in changes.items():
+        if value is False:
+            reasons[name] = "switched off by the degradation ladder to fit available memory"
+    return dataclasses.replace(feats, reasons=reasons, **changes)

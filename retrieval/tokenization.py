@@ -16,10 +16,7 @@ import re
 # paths, and hyphenated words.
 _TERM = re.compile(r"[A-Za-z0-9]+(?:[._\-:/][A-Za-z0-9]+)*")
 _CAMEL = re.compile(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])")
-_STOPWORDS = frozenset("""
-a an the and or but of to in on at for with from by as is are was were be been
-this that these those it its it's you your i we they he she them his her our
-""".split())
+_STOPWORDS = frozenset(["a", "an", "the", "and", "or", "but", "of", "to", "in", "on", "at", "for", "with", "from", "by", "as", "is", "are", "was", "were", "be", "been", "this", "that", "these", "those", "it", "its", "it's", "you", "your", "i", "we", "they", "he", "she", "them", "his", "her", "our"])
 
 
 def _split_identifier(term: str) -> list[str]:

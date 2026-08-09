@@ -1,4 +1,4 @@
-"""Knowledge & Retrieval Subsystem (Architecture §22–§24, Build Order Phase 5).
+"""Knowledge & Retrieval Subsystem — indexing and searching the user's files.
 
 Turns the user's own documents and code into a searchable local knowledge base
 and, per query, returns a small set of highly relevant, source-tagged chunks. All
@@ -19,4 +19,4 @@ Public entry points:
 from .ingest import ingest_paths
 from .retriever import Retriever
 
-__all__ = ["ingest_paths", "Retriever"]
+__all__ = ["Retriever", "ingest_paths"]

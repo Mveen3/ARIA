@@ -1,17 +1,17 @@
-"""Self-tuning harness (Architecture §21, §24, §32 — Phase 8).
+"""Self-tuning — run each optional feature against a baseline and keep the winners.
 
-Runs each optional extension against a baseline **on this host** and decides
-whether to enable it. Two gates must both pass, exactly as the spec requires:
+Setup enables features from what the machine *can* do
+(:mod:`resource_manager.features`). This stage checks what it *does* do: every
+optional feature is timed against the alternative on this exact hardware, and
+anything that fails to earn its cost is switched back off.
 
-    1. **Class gate** — the Capability Class must meet the extension's minimum
-       (§21, §24: "gated by class and explicit enablement").
-    2. **Measured benefit** — the extension must actually win here (§21: "enabled
-       only if ... Calibration shows a net token-rate gain"; §32: "gated by
-       Capability Class and measured benefit").
+That includes the GPU. Preferring a discrete card is a good default, not a law
+of nature — an integrated GPU sharing the CPU's memory bus can lose to a machine
+with plenty of fast cores. The device benchmark settles it by measuring both.
 
-The decisions are persisted next to the calibration cache, and the Session Plan
-consults them. That means an extension is never on because it is fashionable —
-it is on because it was faster on *your* machine, and the record says by how much.
+The decisions are persisted next to the calibration cache and consulted by the
+Session Plan, so a feature is never on because it sounded good; it is on because
+it was faster here, and the record says by how much.
 """
 
 from __future__ import annotations
@@ -30,10 +30,10 @@ from inference.registry import ModelRegistry, NotProvisionedError
 from profiler import profile_host
 from resource_manager.config import default_config
 from resource_manager.planner import plan_provisioning, plan_session
+from runtime import paths as _paths
 
 from .models import SCHEMA_VERSION, ExtensionResult, TuningReport
 
-TUNING_DIR = Path("data") / "tuning"
 GIB = 1024 ** 3
 
 # The extension must beat the baseline by at least this margin to be worth its
@@ -49,7 +49,7 @@ _BENCH_PROMPTS = (
 
 # --------------------------------------------------------------------- utils
 def _decisions_path(fingerprint: str) -> Path:
-    return TUNING_DIR / f"{fingerprint}.json"
+    return _paths.tuning_dir() / f"{fingerprint}.json"
 
 
 def load_decisions(fingerprint: str | None = None) -> dict[str, bool]:
@@ -67,7 +67,7 @@ def load_decisions(fingerprint: str | None = None) -> dict[str, bool]:
 
 
 def _save(report: TuningReport) -> Path:
-    TUNING_DIR.mkdir(parents=True, exist_ok=True)
+    _paths.tuning_dir().mkdir(parents=True, exist_ok=True)
     path = _decisions_path(report.profile_fingerprint)
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(report.to_dict(), indent=2), encoding="utf-8")
@@ -88,18 +88,20 @@ def _time_generation(gateway, *, max_tokens: int) -> tuple[float, int]:
 
 
 def _gate(name: str, min_class: str, current: str) -> tuple[bool, str]:
+    """Kept for reporting only: the class is context in a reason string now, not
+    a veto. Whether a feature is worth running is decided by measurement here and
+    by concrete resource facts in resource_manager.features."""
     ok = class_rank(current) >= class_rank(min_class)
-    return ok, (f"class {current} meets the {min_class} gate" if ok
-                else f"class {current} is below the {min_class} gate for {name}")
+    return ok, f"capability class {current}"
 
 
 # ---------------------------------------------------------------- benchmarks
 def _bench_speculative(engine, plan, record, cfg, capability_class, log) -> ExtensionResult:
-    """Draft-model speculative decoding (§21): XS draft verifying for the target."""
+    """Draft-model speculative decoding: a small draft proposing for the target."""
     name = "speculative_decoding"
-    gate_ok, gate_msg = _gate(name, cfg.speculative_decoding_min_class, capability_class)
+    gate_ok, gate_msg = _gate(name, "C0", capability_class)
 
-    # Memory gate: BOTH models must fit the generation budget (§21).
+    # Memory gate: both models have to be resident at the same time.
     registry = ModelRegistry()
     draft_tier = "XS"
     draft_entry = next((t for t in record.tier_estimates if t.tier == draft_tier), None)
@@ -110,16 +112,16 @@ def _bench_speculative(engine, plan, record, cfg, capability_class, log) -> Exte
     if not both_fit:
         return ExtensionResult(
             name, "decode tok/s", None, None, None, False,
-            "Draft + target do not both fit the generation budget (§21).",
-            class_gate=cfg.speculative_decoding_min_class, class_gate_met=gate_ok,
+            "The draft and target models do not both fit the generation budget.",
+            class_gate="C0", class_gate_met=gate_ok,
             measured=False)
 
     if not registry.is_provisioned(draft_tier):
         return ExtensionResult(
             name, "decode tok/s", None, None, None, False,
-            f"Draft model (tier {draft_tier}) is not provisioned; run "
-            f"`provision --tier {draft_tier}` to benchmark speculative decoding.",
-            class_gate=cfg.speculative_decoding_min_class, class_gate_met=gate_ok,
+            f"The draft model (tier {draft_tier}) is not downloaded, so "
+            "speculative decoding could not be measured.",
+            class_gate="C0", class_gate_met=gate_ok,
             measured=False)
 
     log("  baseline decode…")
@@ -138,7 +140,7 @@ def _bench_speculative(engine, plan, record, cfg, capability_class, log) -> Exte
     except Exception as exc:
         return ExtensionResult(
             name, "decode tok/s", round(baseline, 2), None, None, False,
-            f"Draft rejected: {exc}", class_gate=cfg.speculative_decoding_min_class,
+            f"Draft rejected: {exc}", class_gate="C0",
             class_gate_met=gate_ok, measured=False)
 
     log("  speculative decode…")
@@ -163,18 +165,18 @@ def _bench_speculative(engine, plan, record, cfg, capability_class, log) -> Exte
         reason = f"{gate_msg} (measured {delta:+.1f}%)."
     return ExtensionResult(name, "decode tok/s", round(baseline, 2), round(with_ext, 2),
                            round(delta, 1), enabled, reason,
-                           class_gate=cfg.speculative_decoding_min_class,
+                           class_gate="C0",
                            class_gate_met=gate_ok)
 
 
 def _bench_hyde(engine, retriever, cfg, capability_class, log) -> ExtensionResult:
-    """HyDE (§24): does drafting a hypothetical answer improve retrieval?"""
+    """HyDE: does drafting a hypothetical answer improve what retrieval finds?"""
     name = "hyde"
-    gate_ok, gate_msg = _gate(name, cfg.hyde_min_class, capability_class)
+    gate_ok, gate_msg = _gate(name, "C0", capability_class)
     if retriever is None:
         return ExtensionResult(name, "retrieval latency ms", None, None, None, False,
                                "No index available to benchmark retrieval quality.",
-                               class_gate=cfg.hyde_min_class, class_gate_met=gate_ok,
+                               class_gate="C0", class_gate_met=gate_ok,
                                measured=False)
 
     from retrieval.extensions import hyde_expand, hyde_query
@@ -195,9 +197,8 @@ def _bench_hyde(engine, retriever, cfg, capability_class, log) -> ExtensionResul
     changed = len(hyde_ids - base_ids)
     cost = hyde_ms - base_ms
 
-    # HyDE costs an inference pass; the spec says enable it only where the
-    # latency budget allows (§24). We record the real cost and let the class gate
-    # (plus this cost) decide.
+    # HyDE costs an inference pass, so it is only worth it where the latency
+    # budget allows. Record the real cost and let that decide.
     enabled = gate_ok and cost < 1500 and changed > 0
     reason = (f"Adds {cost:.0f} ms per query (an extra inference pass) and changed "
               f"{changed}/5 retrieved chunks. " +
@@ -205,18 +206,18 @@ def _bench_hyde(engine, retriever, cfg, capability_class, log) -> ExtensionResul
     return ExtensionResult(name, "retrieval latency ms", round(base_ms, 1),
                            round(hyde_ms, 1),
                            round((hyde_ms - base_ms) / base_ms * 100, 1) if base_ms else None,
-                           enabled, reason, class_gate=cfg.hyde_min_class,
+                           enabled, reason, class_gate="C0",
                            class_gate_met=gate_ok)
 
 
 def _bench_multihop(engine, retriever, cfg, capability_class, log) -> ExtensionResult:
-    """Multi-hop decomposition (§24): split, retrieve per sub-question, merge."""
+    """Multi-hop decomposition: split, retrieve per sub-question, merge."""
     name = "multi_hop"
-    gate_ok, gate_msg = _gate(name, cfg.multihop_min_class, capability_class)
+    gate_ok, gate_msg = _gate(name, "C0", capability_class)
     if retriever is None:
         return ExtensionResult(name, "retrieval latency ms", None, None, None, False,
                                "No index available to benchmark.",
-                               class_gate=cfg.multihop_min_class, class_gate_met=gate_ok,
+                               class_gate="C0", class_gate_met=gate_ok,
                                measured=False)
 
     from retrieval.extensions import decompose, merge_multihop
@@ -242,33 +243,42 @@ def _bench_multihop(engine, retriever, cfg, capability_class, log) -> ExtensionR
               f"surfacing {len(new_ids)} chunk(s) the single query missed. {gate_msg}.")
     return ExtensionResult(name, "retrieval latency ms", round(base_ms, 1), round(mh_ms, 1),
                            round((mh_ms - base_ms) / base_ms * 100, 1) if base_ms else None,
-                           enabled, reason, class_gate=cfg.multihop_min_class,
+                           enabled, reason, class_gate="C0",
                            class_gate_met=gate_ok)
 
 
-def _bench_igpu(plan, registry, log) -> ExtensionResult:
-    """iGPU offload (§15, §19) — measured, never assumed.
+def _bench_accelerator(plan, registry, log) -> ExtensionResult:
+    """GPU offload versus the CPU — measured, never assumed.
 
-    Prefill is compute-bound and the iGPU has real matrix throughput, so it is the
-    phase most likely to win. Decode is bandwidth-bound and the iGPU shares the
-    same DRAM (§15), so it may not gain — which is precisely why we measure both
-    instead of trusting the routing intuition.
+    The device preference in :mod:`inference.devices` says a GPU should win. This
+    is where that claim is checked on the actual machine, because it is not
+    always true: an integrated GPU shares the CPU's memory bus, so on a host with
+    many fast cores and a weak iGPU the CPU can be the better decode device even
+    though the offload "worked". Both phases are timed — prefill is compute-bound
+    and favours the GPU most, decode is bandwidth-bound and favours it least.
     """
     from inference.gguf_backend import GGUFBackend
 
-    name = "igpu_offload"
+    name = "gpu_offload"
+    device_label = plan.routing.generation_device
+    if plan.routing.device_kind == "cpu":
+        return ExtensionResult(
+            name, "decode tok/s", None, None, None, False,
+            "No usable GPU was selected for this machine, so there is nothing to "
+            "compare the CPU against.",
+            class_gate="-", class_gate_met=True, measured=False)
     if not GGUFBackend.supports_gpu_offload():
         return ExtensionResult(
-            name, "prefill tok/s", None, None, None, False,
-            "The installed llama.cpp build has no accelerator path compiled in "
-            "(CPU-only wheel), so layer offload would be silently ignored (§10 "
-            "accelerator rule). Install a Vulkan-enabled build to benchmark it.",
+            name, "decode tok/s", None, None, None, False,
+            "The installed llama.cpp build has no GPU path compiled in, so layer "
+            "offload would be silently ignored. Install a Vulkan or CUDA build to "
+            "use this machine's GPU.",
             class_gate="-", class_gate_met=True, measured=False)
 
     try:
         model_path = str(registry.resolve(plan.generation.tier))
     except Exception as exc:
-        return ExtensionResult(name, "prefill tok/s", None, None, None, False,
+        return ExtensionResult(name, "decode tok/s", None, None, None, False,
                                f"Model unavailable: {exc}", class_gate="-",
                                measured=False)
 
@@ -276,59 +286,62 @@ def _bench_igpu(plan, registry, log) -> ExtensionResult:
                                                 "lazy dog. " * 60)
 
     def run(gpu_layers: int) -> tuple[float, float]:
-        be = GGUFBackend()
-        be.load(model_path, context_length=plan.context.context_length,
-                threads=plan.thread_count, gpu_layers=gpu_layers)
-        toks = be.tokenize(prompt)
-        be.reset(); be.eval(toks[:16])                 # warm the kernels
-        be.reset()
-        t0 = time.perf_counter(); be.eval(toks); pf = time.perf_counter() - t0
+        backend = GGUFBackend()
+        backend.load(model_path, context_length=plan.context.context_length,
+                     threads=plan.thread_count, gpu_layers=gpu_layers)
+        tokens = backend.tokenize(prompt)
+        backend.reset(); backend.eval(tokens[:16])          # warm the kernels
+        backend.reset()
+        t0 = time.perf_counter(); backend.eval(tokens); prefill = time.perf_counter() - t0
         t0 = time.perf_counter()
         for _ in range(24):
-            be.eval([be.sample()])
-        dec = time.perf_counter() - t0
-        be.unload()
-        return len(toks) / pf, 24 / dec
+            backend.eval([backend.sample()])
+        decode = time.perf_counter() - t0
+        backend.unload()
+        return len(tokens) / prefill, 24 / decode
 
     log("  CPU baseline…")
-    cpu_pf, cpu_dec = run(0)
-    log("  iGPU offload…")
+    cpu_prefill, cpu_decode = run(0)
+    log(f"  {device_label}…")
     try:
-        gpu_pf, gpu_dec = run(99)                       # offload all layers
+        gpu_prefill, gpu_decode = run(plan.routing.gpu_layers)
     except Exception as exc:
-        return ExtensionResult(name, "prefill tok/s", round(cpu_pf, 1), None, None,
-                               False, f"iGPU offload failed: {exc}", class_gate="-")
+        return ExtensionResult(name, "decode tok/s", round(cpu_decode, 1), None, None,
+                               False, f"GPU offload failed: {exc}", class_gate="-")
 
-    delta_pf = (gpu_pf - cpu_pf) / cpu_pf * 100 if cpu_pf else 0.0
-    delta_dec = (gpu_dec - cpu_dec) / cpu_dec * 100 if cpu_dec else 0.0
-    enabled = delta_pf >= _MIN_GAIN_PCT or delta_dec >= _MIN_GAIN_PCT
-    reason = (f"Measured on the integrated GPU: prefill {delta_pf:+.1f}% "
-              f"({cpu_pf:.0f}→{gpu_pf:.0f} tok/s), decode {delta_dec:+.1f}% "
-              f"({cpu_dec:.1f}→{gpu_dec:.1f} tok/s). "
-              + ("Offloading all layers wins here."
-                 if enabled else "No meaningful gain; staying on CPU."))
-    return ExtensionResult(name, "prefill tok/s", round(cpu_pf, 1), round(gpu_pf, 1),
-                           round(delta_pf, 1), enabled, reason, class_gate="-",
+    delta_prefill = (gpu_prefill - cpu_prefill) / cpu_prefill * 100 if cpu_prefill else 0.0
+    delta_decode = (gpu_decode - cpu_decode) / cpu_decode * 100 if cpu_decode else 0.0
+    enabled = delta_prefill >= _MIN_GAIN_PCT or delta_decode >= _MIN_GAIN_PCT
+    reason = (f"{device_label}: decode {delta_decode:+.1f}% "
+              f"({cpu_decode:.1f}→{gpu_decode:.1f} tok/s), prefill {delta_prefill:+.1f}% "
+              f"({cpu_prefill:.0f}→{gpu_prefill:.0f} tok/s). "
+              + ("Keeping generation on the GPU."
+                 if enabled else "The CPU is no slower here; generation stays on it."))
+    return ExtensionResult(name, "decode tok/s", round(cpu_decode, 1), round(gpu_decode, 1),
+                           round(delta_decode, 1), enabled, reason, class_gate="-",
                            class_gate_met=True)
 
 
 def _check_adapters(cfg, capability_class) -> ExtensionResult:
     name = "task_adapters"
-    gate_ok, gate_msg = _gate(name, cfg.adapters_min_class, capability_class)
+    gate_ok, gate_msg = _gate(name, "C0", capability_class)
     return ExtensionResult(
         name, "n/a", None, None, None, False,
-        "Adapter apply/clear is implemented behind the Gateway (§21), but no task "
-        "adapter is manifested for this model, and swapping one requires a model "
-        f"reload on llama.cpp. {gate_msg}.",
-        class_gate=cfg.adapters_min_class, class_gate_met=gate_ok, measured=False)
+        "Adapter apply/clear is implemented behind the Gateway, but no LoRA task "
+        "adapter is manifested for this model family, and swapping one requires a "
+        "full model reload on llama.cpp.",
+        class_gate="C0", class_gate_met=gate_ok, measured=False)
 
 
 # --------------------------------------------------------------------- entry
-def run_tuning(*, index_name: str = "aria", log=lambda m: None) -> TuningReport:
+def run_tuning(*, index_name: str = "machine", log=lambda m: None) -> TuningReport:
     """Benchmark every optional extension on this host and persist the decisions."""
+    from runtime.state import load_state
+
     profile = profile_host()
     record = calibrate_host(profile=profile, run_sustained_load=False)
-    plan = plan_session(profile=profile, record=record)
+    state = load_state()
+    plan = plan_session(profile=profile, record=record, setup_state=state)
     prov = plan_provisioning(profile=profile, record=record)
     cfg = default_config()
     capability_class = plan.capability_class
@@ -349,12 +362,12 @@ def run_tuning(*, index_name: str = "aria", log=lambda m: None) -> TuningReport:
     results.append(_bench_multihop(engine, retriever, cfg, capability_class, log))
     results.append(_check_adapters(cfg, capability_class))
 
-    # The iGPU benchmark loads its own model instances, so the session engine must
-    # release its copy first — two full models will not fit the generation budget
-    # (and on a unified-memory host they contend for the same RAM).
+    # The device benchmark loads its own model instances, so the session engine
+    # must release its copy first: two full models do not fit the generation
+    # budget, and on a shared-memory device they contend for the same RAM.
     engine.close()
-    log("benchmarking iGPU offload…")
-    results.append(_bench_igpu(plan, ModelRegistry(), log))
+    log("benchmarking GPU offload…")
+    results.append(_bench_accelerator(plan, ModelRegistry(), log))
 
     report = TuningReport(
         schema_version=SCHEMA_VERSION,
@@ -364,8 +377,8 @@ def run_tuning(*, index_name: str = "aria", log=lambda m: None) -> TuningReport:
         tier=plan.generation.tier,
         results=tuple(results),
         notes=(
-            "Every decision is a measurement on THIS host, not a default. "
-            f"An extension must win by ≥{_MIN_GAIN_PCT:.0f}% and clear its class gate.",
+            "Every decision here is a measurement on THIS machine. An extension "
+            f"must win by at least {_MIN_GAIN_PCT:.0f}% to stay on.",
         ),
     )
     _save(report)

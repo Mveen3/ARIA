@@ -19,27 +19,29 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from calibration.slo import class_rank
+from runtime import paths as _paths
 
 from .config import ResourceConfig
 from .models import PLAN_SCHEMA_VERSION, ProvisioningPlan
 
-PLANS_DIR = Path("data") / "plans"
-PROVISIONING_PATH = PLANS_DIR / "provisioning_plan.json"
+
+def provisioning_path() -> Path:
+    return _paths.plans_dir() / "provisioning_plan.json"
 
 
 def _pinned_fields(config: ResourceConfig, capability_class: str) -> dict:
-    """The decision set that defines on-disk artifacts. Its hash is the version."""
-    # Reranker is only pinned if the class permits reranking at provisioning time.
-    reranker = (
-        config.reranker_family
-        if class_rank(capability_class) >= class_rank(config.reranking_min_class)
-        else None
-    )
+    """The decision set that defines on-disk artifacts. Its hash is the version.
+
+    The reranker identity is pinned unconditionally. Whether reranking *runs* is
+    a session decision that depends on the memory budget of the moment; whether a
+    given cross-encoder is the one this index was built to be searched with is a
+    property of the index, and must not change because the machine happened to be
+    busy the day the plan was resolved.
+    """
     return {
         "embedding_model_id": config.embedding_model_id,
         "embedding_model_version": config.embedding_model_version,
-        "reranker_family": reranker,
+        "reranker_family": config.reranker_family,
         "tokenizer_id": config.tokenizer_id,
         "index_schema_version": config.index_schema_version,
         "chunk_prose_tokens": config.chunking.prose_chunk_tokens,
@@ -66,7 +68,7 @@ def _build(pinned: dict) -> ProvisioningPlan:
 
 def _load() -> ProvisioningPlan | None:
     try:
-        with PROVISIONING_PATH.open(encoding="utf-8") as fh:
+        with provisioning_path().open(encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, json.JSONDecodeError):
         return None
@@ -79,11 +81,12 @@ def _load() -> ProvisioningPlan | None:
 
 
 def _save(plan: ProvisioningPlan) -> None:
-    PLANS_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = PROVISIONING_PATH.with_suffix(".json.tmp")
+    _paths.plans_dir().mkdir(parents=True, exist_ok=True)
+    target = provisioning_path()
+    tmp = target.with_suffix(".json.tmp")
     with tmp.open("w", encoding="utf-8") as fh:
         json.dump(plan.to_dict(), fh, indent=2)
-    tmp.replace(PROVISIONING_PATH)
+    tmp.replace(target)
 
 
 def resolve_provisioning_plan(

@@ -53,11 +53,23 @@ def test_profile_is_json_serializable():
 
 def test_classification_is_deterministic():
     p = _profile()
-    label_a, _ = classify(p.cpu, p.memory)
-    label_b, _ = classify(p.cpu, p.memory)
+    label_a, _ = classify(p.cpu, p.memory, p.all_gpus)
+    label_b, _ = classify(p.cpu, p.memory, p.all_gpus)
     assert label_a == label_b
     assert label_a in {"below-minimum", "C0", "C1", "C2", "C3"}
     assert label_a == p.provisional_capability_class
+
+
+def test_a_usable_gpu_raises_the_envelope():
+    """The bug this guards: a laptop with a discrete GPU classified as C0 because
+    it had six cores, and every optional feature was gated off as a result."""
+    p = _profile()
+    with_gpu, _ = classify(p.cpu, p.memory, p.all_gpus)
+    without_gpu, _ = classify(p.cpu, p.memory, ())
+    order = ["below-minimum", "C0", "C1", "C2", "C3"]
+    assert order.index(with_gpu) >= order.index(without_gpu)
+    if any(g.usable and g.kind == "discrete" for g in p.all_gpus):
+        assert order.index(with_gpu) > order.index(without_gpu)
 
 
 def test_usability_requires_a_backend():
@@ -70,11 +82,15 @@ def test_usability_requires_a_backend():
         assert p.usable_compute_targets == ()
 
 
-def test_discrete_gpu_is_out_of_scope():
+def test_every_detected_gpu_is_in_scope():
+    """Discrete GPUs used to be reported and then deliberately ignored. They are
+    now the preferred generation device, so nothing may mark them out of scope."""
     p = _profile()
-    for g in p.other_gpus:
-        if g.kind == "discrete":
-            assert g.in_scope is False
+    for gpu in p.all_gpus:
+        assert gpu.in_scope is True
+    discrete = p.discrete_gpu
+    if discrete is not None:
+        assert discrete.kind == "discrete"
 
 
 def test_usable_targets_are_subset_of_detected():

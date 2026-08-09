@@ -72,7 +72,7 @@ GENERATION_MODELS: dict[str, ManifestEntry] = {
 }
 
 
-# Embedding models, keyed by the identity the Provisioning Plan pins (§13).
+# Embedding models, keyed by the identity the Provisioning Plan pins.
 # bge-small-en-v1.5 as an f16 GGUF, run through the same llama.cpp backend — no
 # torch, no extra runtime. Precision is f16 (not quantized) to preserve retrieval
 # quality on a tiny 384-dim model.
@@ -85,9 +85,27 @@ EMBEDDING_MODELS: dict[str, ManifestEntry] = {
 }
 
 
+# Cross-encoder rerankers. Unlike the bi-encoder above, this model reads the
+# query and the candidate chunk *together*, which is what makes its ordering
+# sharply better than cosine similarity — and also why it is only run over the
+# few dozen candidates fusion already shortlisted. llama.cpp exposes it through
+# rank pooling, so it needs no second runtime either.
+RERANKER_MODELS: dict[str, ManifestEntry] = {
+    "bge-reranker-v2-m3": ManifestEntry(
+        "-", "reranker", "bge-reranker-v2-m3",
+        "gpustack/bge-reranker-v2-m3-GGUF", "bge-reranker-v2-m3-Q4_K_M.gguf",
+        "Q4_K_M", "e186a244ed455b4ab66ec64339ce7427a6ae13f5c0b5e544de96e50f0f8b3673",
+        438376864, "apache-2.0"),
+}
+
+
 def entry_for_tier(tier: str) -> ManifestEntry | None:
     return GENERATION_MODELS.get(tier)
 
 
 def entry_for_embedding(model_id: str) -> ManifestEntry | None:
     return EMBEDDING_MODELS.get(model_id)
+
+
+def entry_for_reranker(model_id: str) -> ManifestEntry | None:
+    return RERANKER_MODELS.get(model_id)

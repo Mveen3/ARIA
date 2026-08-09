@@ -84,7 +84,7 @@ def render_text(rec: CalibrationRecord) -> str:
         fits = "yes" if t.fits_generation_budget else "no"
         add(f"  {t.tier:<5} {t.params_b:>6.1f}B {t.quantized_gib:>6.1f}G {fits:>5} "
             f"{_f(t.est_decode_tok_s,' t/s'):>10} {_f(t.est_prefill_tok_s,' t/s'):>9} "
-            f"{_f(t.est_ttft_s,' s',1):>9} {str(t.meets_class_decode_slo or '—'):>6}")
+            f"{_f(t.est_ttft_s,' s',1):>9} {t.meets_class_decode_slo or '—'!s:>6}")
     add("  (decode = memory-bound roofline; prefill/TTFT = CPU-only worst case, improves w/ iGPU)")
     add("")
 

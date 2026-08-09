@@ -17,7 +17,8 @@ from profiler.models import CapabilityProfile
 
 from .config import ResourceConfig, default_config
 from .degradation import apply_ladder
-from .memory import resolve_budget
+from .features import FeatureInputs, resolve_features
+from .memory import kv_budget_bytes, resolve_budget
 from .models import (
     PLAN_SCHEMA_VERSION,
     ProvisioningPlan,
@@ -25,12 +26,15 @@ from .models import (
 )
 from .provisioning import resolve_provisioning_plan
 from .session import (
-    resolve_features,
     resolve_routing,
     resolve_threads,
     select_context,
     select_generation,
 )
+
+# The tier used as the speculative-decoding draft model: small enough to verify
+# cheaply, same tokenizer family as every other tier in the manifest.
+DRAFT_TIER = "XS"
 
 
 def _measured_gates(record: CalibrationRecord) -> dict[str, bool]:
@@ -77,6 +81,39 @@ def plan_provisioning(
     return plan
 
 
+def _feature_inputs(
+    config: ResourceConfig,
+    record: CalibrationRecord,
+    budget,
+    generation,
+    capability_class: str,
+    measured: dict[str, bool],
+    *,
+    retrieval_available: bool,
+) -> FeatureInputs:
+    """Gather the concrete facts the feature resolver decides from."""
+    from inference.manifest import entry_for_reranker, entry_for_tier
+
+    entry = entry_for_tier(generation.tier)
+    draft = entry_for_tier(DRAFT_TIER)
+    reranker = entry_for_reranker(config.reranker_model_id)
+    measured_decode = next(
+        (t.est_decode_tok_s for t in record.tier_estimates
+         if t.tier == generation.tier and t.measured), None)
+    return FeatureInputs(
+        capability_class=capability_class,
+        decode_tok_s=measured_decode,
+        generation_budget_bytes=budget.generation_bytes,
+        encoder_budget_bytes=budget.encoder_bytes,
+        model_bytes=entry.size_bytes if entry else 0,
+        draft_bytes=draft.size_bytes if (draft and draft.tier != generation.tier) else 0,
+        reranker_bytes=reranker.size_bytes if reranker else 0,
+        has_adapter=False,
+        retrieval_available=retrieval_available,
+        measured=measured,
+    )
+
+
 def plan_session(
     config: ResourceConfig | None = None,
     profile: CapabilityProfile | None = None,
@@ -85,12 +122,17 @@ def plan_session(
     available_bytes_override: int | None = None,
     provisioning_plan: ProvisioningPlan | None = None,
     persist_provisioning: bool = True,
+    setup_state=None,
+    accelerator_survey=None,
+    retrieval_available: bool = True,
+    max_tier: str | None = None,
+    prefer: str | None = None,
 ) -> SessionPlan:
-    """Resolve the floating Session Plan (§13, §15, §17).
+    """Resolve the floating Session Plan: budget, tier, context, device, features.
 
-    Runs Phase 1 (profile) and Phase 2 (calibration) if not supplied. The
-    calibration here skips the sustained-load probe by default so planning stays
-    fast; pass a pre-measured ``record`` to use a full one.
+    Profiles and calibrates the host if those were not supplied. Calibration here
+    skips the sustained-load probe so startup stays fast; setup passes a fully
+    measured record.
     """
     config = config or default_config()
     profile = profile or profile_host()
@@ -105,7 +147,7 @@ def plan_session(
             config, capability_class, persist=persist_provisioning)
         warnings.extend(prov_warnings)
 
-    # §14 — resolve the fractional budget against current available RAM.
+    # Resolve the fractional budget against current available RAM.
     available = (
         available_bytes_override
         if available_bytes_override is not None
@@ -113,42 +155,66 @@ def plan_session(
     )
     budget = resolve_budget(profile, config, available_bytes_override=available)
 
-    # §15 — initial session resolution. Feature gates additionally consult the
-    # Phase-8 tuning report: an extension is on only if it also won here (§32).
+    # ``max_tier`` is the user's quality/speed answer from setup, stored in the
+    # setup state so every later run resolves the same model. It is a ceiling,
+    # never a floor: a tier that does not fit is still stepped down from.
+    if max_tier is None and setup_state is not None:
+        max_tier = getattr(setup_state, "model_tier", None) or None
+
+    # What the GPU can hold does not depend on which model we pick, so it is
+    # resolved first and handed to the tier chooser. With neither a recorded
+    # setup nor a supplied survey we have to probe: skipping it silently drops
+    # the device ceiling, and the tier chooser then picks the largest model RAM
+    # allows — a 7B on a 4 GiB card.
+    from inference.devices import generation_capacity_bytes, preferred_device
+
+    if setup_state is None and accelerator_survey is None:
+        from profiler.accelerator import survey_accelerators
+
+        accelerator_survey = survey_accelerators()
+    device = preferred_device(state=setup_state, survey=accelerator_survey)
+    capacity = generation_capacity_bytes(device)
+    if prefer is None:
+        prefer = (getattr(setup_state, "answers", {}) or {}).get("model", "balanced")
+
     measured = _measured_gates(record)
-    generation = select_generation(record, budget, config, capability_class)
-    features = resolve_features(config, capability_class, measured)
-    context = select_context(generation.tier, record, budget, config, capability_class)
-    routing = resolve_routing(profile, measured.get("igpu_offload"))
+    generation = select_generation(record, budget, config, capability_class,
+                                   max_tier=max_tier, prefer=prefer,
+                                   device_capacity_bytes=capacity)
+    # Device first: it decides how much room the KV cache actually has. Choosing
+    # a context from system RAM and only then discovering which GPU it lands on
+    # is how a context gets picked that the card cannot hold.
+    routing = resolve_routing(
+        generation.tier, config=config,
+        ram_kv_budget_bytes=kv_budget_bytes(budget, config.kv_margin),
+        state=setup_state, survey=accelerator_survey)
+    context = select_context(generation.tier, record, budget, config, capability_class,
+                             max_context_cap=routing.context_length or None,
+                             device_kv_budget_bytes=routing.kv_budget_bytes)
+    features = resolve_features(config, _feature_inputs(
+        config, record, budget, generation, capability_class, measured,
+        retrieval_available=retrieval_available))
     threads = resolve_threads(profile, config)
 
-    # §16 — degrade until the plan hard-fits (memory). Raises if minimal fails.
+    # Degrade until the plan hard-fits (memory). Raises if even minimal fails.
     generation, context, features, trace = apply_ladder(
-        record, budget, config, capability_class, generation, context, features)
+        record, budget, config, capability_class, generation, context, features,
+        device_kv_budget_bytes=routing.kv_budget_bytes)
 
     # Record soft (SLO) degradation as explainable warnings (not ladder steps).
     degraded = bool(trace)
     if not generation.meets_decode_slo:
         degraded = True
         warnings.append(
-            f"Selected tier '{generation.tier}' estimated decode "
-            f"({generation.est_decode_tok_s} tok/s) is below the {capability_class} "
-            "decode SLO — a degraded (slower) session (estimate; Phase 4 re-measures)."
+            f"Tier '{generation.tier}' decode ({generation.est_decode_tok_s} tok/s) is "
+            f"below the {capability_class} target — answers will stream slowly."
         )
     if not context.meets_ttft_slo:
         degraded = True
         warnings.append(
-            f"Context {context.context_length} exceeds the {capability_class} TTFT "
-            "budget under the CPU-only prefill estimate; TTFT SLO not met. This is "
-            "driven by the pessimistic Phase-2 prefill roofline and will be "
-            "re-evaluated with measured prefill in Phase 4."
+            f"Context {context.context_length} exceeds the {capability_class} "
+            "time-to-first-token budget at the estimated prefill rate."
         )
-
-    warnings.append(
-        "Generation model_file is a placeholder: the concrete GGUF is resolved and "
-        "integrity-verified by the Model Registry in Phase 4. KV-cache footprint "
-        "uses representative model architecture until then."
-    )
 
     return SessionPlan(
         schema_version=PLAN_SCHEMA_VERSION,

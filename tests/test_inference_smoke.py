@@ -58,13 +58,7 @@ def test_registry_rejects_bad_hash(tmp_path):
         reg.resolve("XS")
 
 
-def test_registry_airgap_blocks_download(tmp_path):
-    reg = ModelRegistry(models_dir=tmp_path, airgap=True)
-    with pytest.raises(NotProvisionedError):
-        reg.provision("M")
 
-
-# ---------------------------------------------------------------- prefix-KV
 def test_prefix_cache_hit_and_miss():
     cache = PrefixKVCache(capacity_bytes=10_000)
     key = PrefixKVCache.key_for("system prompt")
@@ -114,9 +108,9 @@ def _model_available() -> bool:
 
 @pytest.mark.skipif(not _model_available(), reason="M-tier model not provisioned")
 def test_real_load_metadata_and_generate():
-    from resource_manager.planner import plan_session
     from inference.engine import InferenceEngine
     from inference.models import BoundaryType
+    from resource_manager.planner import plan_session
 
     plan = plan_session()
     engine = InferenceEngine(plan)
@@ -130,21 +124,60 @@ def test_real_load_metadata_and_generate():
     engine.close()
 
 
-@pytest.mark.skipif(not _model_available(), reason="M-tier model not provisioned")
-def test_prefix_cache_reused_across_turns():
-    from resource_manager.planner import plan_session
+def test_prefix_cache_is_off_on_a_gpu_and_on_for_cpu_inference():
+    """The Prefix-KV cache is a CPU optimization and a GPU liability.
+
+    Measured on an RTX 3050: restoring a cached 1139-token prefix took 523 ms
+    against 486 ms to simply recompute it, and each save allocated a
+    context-sized buffer (302 MiB at 8192 tokens) plus two copies. Ten chat
+    turns grew resident memory 1.1 → 6.2 GiB and segfaulted machines with less
+    headroom; with the cache off the same ten turns held flat at 2.2 GiB.
+    """
     from inference.engine import InferenceEngine
+    from resource_manager.planner import plan_session
 
     plan = plan_session()
+    budget = plan.budget.kv_cache_bytes
+    assert budget > 0, "the plan should still compute a KV budget"
+
     engine = InferenceEngine(plan)
+    if plan.routing.device_kind == "cpu":
+        assert engine._prefix_cache_budget() == budget
+    else:
+        assert engine._prefix_cache_budget() == 0
+
+    # And the routing decision is the only thing that changes it.
+    object.__setattr__(plan.routing, "device_kind", "cpu")
+    assert InferenceEngine(plan)._prefix_cache_budget() == budget
+    object.__setattr__(plan.routing, "device_kind", "gpu")
+    assert InferenceEngine(plan)._prefix_cache_budget() == 0
+
+
+@pytest.mark.skipif(not _model_available(), reason="M-tier model not provisioned")
+def test_repeated_turns_do_not_grow_resident_memory():
+    """The regression that produced the segfault: unbounded growth per turn.
+
+    Five short turns are enough — the leak ran at roughly 400 MiB each, so a
+    real one blows past this budget immediately, while normal allocator noise
+    stays well inside it.
+    """
+    import psutil
+
+    from inference.engine import InferenceEngine
+    from resource_manager.planner import plan_session
+
+    engine = InferenceEngine(plan_session())
     engine.load()
-    # First turn: prefix (system) is a cache miss; second turn: a hit.
-    list(engine.chat_stream("Hi.", max_tokens=4))
-    first = engine.gateway.last_stats.prefix_cache_hit
-    list(engine.chat_stream("Hello again.", max_tokens=4))
-    second = engine.gateway.last_stats.prefix_cache_hit
-    assert first is False and second is True
-    engine.close()
+    proc = psutil.Process()
+    try:
+        list(engine.chat_stream("Say ok.", max_tokens=8))     # warm up
+        before = proc.memory_info().rss
+        for i in range(5):
+            list(engine.chat_stream(f"Say the number {i}.", max_tokens=8))
+        grew = (proc.memory_info().rss - before) / 2**20
+    finally:
+        engine.close()
+    assert grew < 400, f"resident memory grew {grew:.0f} MiB over five turns"
 
 
 if __name__ == "__main__":

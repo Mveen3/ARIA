@@ -1,36 +1,76 @@
-"""Provisional Capability Class (Architecture §5, §6, §11).
+"""Provisional Capability Class (C0–C3) from the hardware envelope.
 
-Capability Class (C0–C3) is the single gate for optional features and the
-selector for service targets. The Profiler emits only a **provisional** label:
-the class is *finalized* by combining the profile with the Calibration Record
-(§11, Phase 2), because throughput is measured, not assumed.
+The class is the coarse label the rest of the system uses to size its ambitions.
+It is *provisional* here: Calibration finalizes it against measured throughput,
+because speed is measured, never assumed.
 
-The provisional label is a deterministic function of the profile (an invariant,
-§11). It follows the Target Hardware Envelope table (§5): a host is placed in the
-highest class whose *core-count and RAM minimums are both met*. Below the C0
-minimum, ARIA must refuse to start (§5), so we surface a distinct
-``"below-minimum"`` label with the unmet requirement named.
+**Why this was rewritten.** The original envelope was a table of physical-core
+and RAM minimums, and nothing else. On a 6-core laptop with 16 GiB of RAM and a
+discrete RTX 3050 it returned C0 — the floor — because C1 demanded 8 cores. Every
+optional feature is gated on the class, so a machine that decodes at 52 tok/s on
+its GPU was treated like the weakest supported device and ran with everything
+switched off. Core count was standing in for "how fast can this thing generate
+tokens", and on any machine with a GPU that proxy is simply wrong.
+
+The envelope now scores **compute units**: physical cores plus a credit for a
+usable GPU, sized by what that GPU can actually hold. RAM stays a hard axis of
+its own, because it is what bounds model size and how many components can be
+resident at once — no amount of GPU makes 8 GiB of RAM into 32.
 """
 
 from __future__ import annotations
 
-from .models import CPUInfo, MemoryInfo
+from .models import CPUInfo, GPUInfo, MemoryInfo
 from .util import GIB
 
-# Envelope thresholds from §5, expressed as (min physical cores, min RAM GiB).
-# RAM uses a small tolerance because a nominal 16 GB machine reports ~14.6 GiB
-# usable (firmware/iGPU carve-out); we compare against slightly rounded floors.
+# (class, min RAM GiB, min compute units). Ordered high → low; the first row a
+# host satisfies on BOTH axes wins.
 _CLASS_ENVELOPE = [
-    ("C3", 12, 60.0),
-    ("C2", 8, 30.0),
-    ("C1", 8, 15.0),
-    ("C0", 4, 7.5),
+    ("C3", 24.0, 16),
+    ("C2", 13.5, 10),
+    ("C1", 11.0, 6),
+    ("C0", 7.5, 4),
 ]
 _C0_MIN_CORES = 4
 _C0_MIN_RAM_GIB = 7.5
 
+# GPU credit, in "compute units", against the core count. A discrete card with
+# room for a mid-size model is worth roughly a second CPU of cores in practice;
+# an iGPU shares the same DRAM as the CPU and is worth much less.
+_CREDIT_DISCRETE_LARGE = 8       # ≥ 6 GiB VRAM: holds a 7B model outright
+_CREDIT_DISCRETE_SMALL = 6       # < 6 GiB VRAM: holds a 3B model outright
+_CREDIT_INTEGRATED = 2
+_LARGE_VRAM_BYTES = 6 * GIB
 
-def classify(cpu: CPUInfo, memory: MemoryInfo) -> tuple[str, str]:
+
+def gpu_compute_units(gpus: tuple[GPUInfo, ...]) -> tuple[int, str]:
+    """Compute-unit credit for the best usable GPU, with a one-line reason."""
+    usable = [g for g in gpus if g.present and g.usable]
+    if not usable:
+        present = [g for g in gpus if g.present]
+        if present:
+            return 0, ("a GPU is present but no installed backend can drive it, "
+                       "so it earns no credit")
+        return 0, "no GPU detected"
+
+    discrete = [g for g in usable if g.kind == "discrete"]
+    if discrete:
+        best = max(discrete, key=lambda g: g.vram_total_bytes or 0)
+        vram = best.vram_total_bytes or 0
+        if vram >= _LARGE_VRAM_BYTES:
+            return _CREDIT_DISCRETE_LARGE, f"{best.model or best.vendor} ({vram / GIB:.0f} GiB VRAM)"
+        label = f"{vram / GIB:.0f} GiB VRAM" if vram else "VRAM size unknown"
+        return _CREDIT_DISCRETE_SMALL, f"{best.model or best.vendor} ({label})"
+
+    best = usable[0]
+    return _CREDIT_INTEGRATED, f"integrated {best.vendor} GPU (shares system RAM)"
+
+
+def classify(
+    cpu: CPUInfo,
+    memory: MemoryInfo,
+    gpus: tuple[GPUInfo, ...] = (),
+) -> tuple[str, str]:
     """Return (class_label, rationale)."""
     cores = cpu.physical_cores or cpu.logical_cores or 0
     ram_gib = memory.total_bytes / GIB
@@ -38,7 +78,8 @@ def classify(cpu: CPUInfo, memory: MemoryInfo) -> tuple[str, str]:
         f.present for f in cpu.isa_features if f.name in ("AVX2", "NEON")
     )
 
-    # Below the C0 floor → refuse-to-start territory.
+    # Below the C0 floor → refuse-to-start territory. A GPU cannot rescue a host
+    # that cannot hold the runtime in RAM or lacks a vector ISA for the CPU path.
     if cores < _C0_MIN_CORES or ram_gib < _C0_MIN_RAM_GIB or not has_baseline_isa:
         unmet = []
         if cores < _C0_MIN_CORES:
@@ -49,36 +90,40 @@ def classify(cpu: CPUInfo, memory: MemoryInfo) -> tuple[str, str]:
             unmet.append("no AVX2/NEON baseline vector ISA")
         return "below-minimum", "Below C0 minimum: " + "; ".join(unmet)
 
-    for label, min_cores, min_ram in _CLASS_ENVELOPE:
-        if cores >= min_cores and ram_gib >= min_ram:
+    credit, gpu_reason = gpu_compute_units(gpus)
+    units = cores + credit
+
+    for label, min_ram, min_units in _CLASS_ENVELOPE:
+        if ram_gib >= min_ram and units >= min_units:
+            detail = f"{cores} physical cores"
+            if credit:
+                detail += f" + {credit} for {gpu_reason}"
             rationale = (
-                f"{cores} physical cores and {ram_gib:.1f} GiB RAM meet the {label} "
-                "envelope (§5)."
+                f"{detail} = {units} compute units, with {ram_gib:.1f} GiB RAM, "
+                f"meets the {label} envelope."
             )
-            gap = _next_class_gap(label, cores, ram_gib)
+            gap = _next_class_gap(label, ram_gib, units)
             if gap:
                 rationale += " " + gap
-            return label, rationale + " Provisional — finalized by Calibration (Phase 2)."
+            return label, rationale + " Provisional — finalized by calibration."
 
-    # Meets C0 floor but not the C0 row's own (4, 7.5) — unreachable given checks
-    # above, kept for totality.
-    return "C0", "Meets minimum viable (C0) envelope. Provisional."
+    return "C0", "Meets the minimum viable (C0) envelope. Provisional."
 
 
-def _next_class_gap(current: str, cores: int, ram_gib: float) -> str:
-    """Explain what keeps the host from the next class up (helps user context)."""
-    order = ["C0", "C1", "C2", "C3"]
+def _next_class_gap(current: str, ram_gib: float, units: int) -> str:
+    """Explain what keeps the host from the next class up."""
+    order = [row[0] for row in reversed(_CLASS_ENVELOPE)]     # C0 → C3
     idx = order.index(current)
     if idx == len(order) - 1:
         return ""
     nxt = order[idx + 1]
-    for label, min_cores, min_ram in _CLASS_ENVELOPE:
+    for label, min_ram, min_units in _CLASS_ENVELOPE:
         if label == nxt:
             missing = []
-            if cores < min_cores:
-                missing.append(f"{min_cores} cores")
             if ram_gib < min_ram:
                 missing.append(f"{min_ram:.0f} GiB RAM")
+            if units < min_units:
+                missing.append(f"{min_units} compute units")
             if missing:
                 return f"Short of {nxt} by: {', '.join(missing)}."
     return ""

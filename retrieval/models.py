@@ -39,7 +39,7 @@ class Chunk:
         return dataclasses.asdict(self)
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "Chunk":
+    def from_dict(cls, d: dict[str, Any]) -> Chunk:
         return cls(
             id=d["id"], text=d["text"],
             source=SourceMetadata(**d["source"]),
@@ -57,6 +57,10 @@ class ScoredChunk:
     sparse_rank: int | None = None
     fused_score: float | None = None
     rerank_score: float | None = None
+    # "" when the source file is unchanged since it was indexed, else
+    # freshness.CHANGED or freshness.MISSING. Consumers must not present the
+    # excerpt text of a stale chunk as the file's current contents.
+    stale: str = ""
 
 
 @dataclass(frozen=True)
@@ -103,6 +107,7 @@ class RetrievalResult:
                     "dense_rank": sc.dense_rank,
                     "sparse_rank": sc.sparse_rank,
                     "rerank_score": sc.rerank_score,
+                    "stale": sc.stale,
                     "text": sc.chunk.text,
                 }
                 for sc in self.chunks
@@ -132,5 +137,5 @@ class IndexStamp:
         return dataclasses.asdict(self)
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "IndexStamp":
+    def from_dict(cls, d: dict[str, Any]) -> IndexStamp:
         return cls(**{k: d[k] for k in cls.__dataclass_fields__})

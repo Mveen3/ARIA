@@ -131,12 +131,36 @@ def test_watchdog_escalates_in_order():
     assert action_at(0.02) == WatchdogAction.REPLAN
 
 
-def test_watchdog_replans_on_large_available_drop():
+def test_a_large_drop_with_memory_to_spare_is_not_an_event():
+    """Regression: this rule used to fire on ARIA's own startup allocation.
+
+    The watchdog was baselined on free RAM *before* the model and index loaded,
+    so loading them looked like a 3 GiB catastrophe and every turn a few messages
+    in was refused — on a machine with gigabytes free. A drop only matters when
+    memory is also actually scarce.
+    """
     config = default_config()
     budget = resolve_budget(_PROFILE, config, available_bytes_override=8 * GIB)
-    wd = MemoryWatchdog(budget)  # baseline available = 8 GiB
-    # A 3 GiB drop (>25%) triggers a re-plan even though absolute free is fine.
-    assert wd.assess(int(5 * GIB)).action == WatchdogAction.REPLAN
+    watchdog = MemoryWatchdog(budget, baseline_available=8 * GIB)
+    assert watchdog.assess(int(5 * GIB)).action == WatchdogAction.NONE
+
+
+def test_a_large_drop_while_tight_does_replan():
+    config = default_config()
+    budget = resolve_budget(_PROFILE, config, available_bytes_override=8 * GIB)
+    watchdog = MemoryWatchdog(budget, baseline_available=8 * GIB)
+    tight = int(0.25 * budget.assistant_budget_bytes)     # a quarter of B left
+    assert watchdog.assess(tight).action == WatchdogAction.REPLAN
+
+
+def test_rebaselining_forgives_the_drop_that_already_happened():
+    config = default_config()
+    budget = resolve_budget(_PROFILE, config, available_bytes_override=8 * GIB)
+    watchdog = MemoryWatchdog(budget, baseline_available=8 * GIB)
+    tight = int(0.25 * budget.assistant_budget_bytes)
+    assert watchdog.assess(tight).action == WatchdogAction.REPLAN
+    watchdog.rebaseline(tight)
+    assert watchdog.assess(tight).action == WatchdogAction.NONE
 
 
 if __name__ == "__main__":

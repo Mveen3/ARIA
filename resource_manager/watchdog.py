@@ -53,32 +53,53 @@ class WatchdogThresholds:
     evict_kv_at: float = 0.12         # < 12% → evict prefix-KV entries
     abort_turn_at: float = 0.06       # < 6%  → abort the turn cleanly
     replan_at: float = 0.03           # < 3%  → full re-plan
-    # A large swing in available memory (e.g. a browser launching) also re-plans.
+    # A large swing in available memory (e.g. a browser launching) also re-plans,
+    # but only while memory is genuinely tight — see the note in `assess`.
     replan_on_available_drop_frac: float = 0.25
+    drop_rule_active_below: float = 0.40
 
 
 class MemoryWatchdog:
     """Stateless-per-decision supervisor. Construct with the active budget, then
-    call :meth:`assess` with live readings during a turn."""
+    call :meth:`assess` with live readings during a turn.
 
-    def __init__(self, budget: MemoryBudget, thresholds: WatchdogThresholds | None = None):
+    ``baseline_available`` should be a reading taken once the stack is *loaded*
+    (steady state). Defaulting it to the planning snapshot was a bug with an
+    obvious symptom: ARIA plans, then loads two gigabytes of model and index, and
+    the watchdog sees "available RAM dropped 3 GiB since planning" — caused
+    entirely by ARIA itself — and refused every turn a few messages in.
+    """
+
+    def __init__(self, budget: MemoryBudget, thresholds: WatchdogThresholds | None = None,
+                 *, baseline_available: int | None = None):
         self._budget = budget
         self._t = thresholds or WatchdogThresholds()
-        self._baseline_available = budget.ram_available_bytes
+        self._baseline_available = (
+            baseline_available if baseline_available is not None
+            else budget.ram_available_bytes)
+
+    def rebaseline(self, available_bytes: int) -> None:
+        """Adopt a new steady-state reading, e.g. after loading or a re-plan."""
+        self._baseline_available = max(1, available_bytes)
 
     def assess(self, available_bytes: int) -> WatchdogDecision:
         """Decide the escalation action for a live ``available_bytes`` reading."""
         b = max(1, self._budget.assistant_budget_bytes)
         frac_free = available_bytes / b
 
-        # A large *drop* in available memory since planning → re-plan against
-        # fresh totals, even if the absolute floor isn't hit yet.
+        # A large *drop* since the baseline is only interesting if memory is also
+        # actually scarce. Falling from 9 GiB free to 6 GiB is a big drop and a
+        # complete non-event; the machine is fine. Requiring both conditions is
+        # what stops the assistant refusing to work on a machine with gigabytes
+        # to spare.
         drop = self._baseline_available - available_bytes
-        if drop > self._t.replan_on_available_drop_frac * self._baseline_available:
+        if (drop > self._t.replan_on_available_drop_frac * self._baseline_available
+                and frac_free < self._t.drop_rule_active_below):
             return WatchdogDecision(
                 WatchdogAction.REPLAN,
-                f"Available RAM dropped {drop / (1024**3):.1f} GiB since planning "
-                "(>25%); re-planning against fresh totals.",
+                f"Available RAM dropped {drop / (1024**3):.1f} GiB since the session "
+                f"settled and only {frac_free * 100:.0f}% of the budget is free; "
+                "re-planning against current totals.",
                 headroom_bytes=available_bytes - int(self._t.replan_at * b),
             )
 

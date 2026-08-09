@@ -48,7 +48,7 @@ class ProvisioningPlan:
         return dataclasses.asdict(self)
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ProvisioningPlan":
+    def from_dict(cls, d: dict[str, Any]) -> ProvisioningPlan:
         return cls(**d)
 
 
@@ -98,21 +98,36 @@ class ContextChoice:
 
 @dataclass(frozen=True)
 class DeviceRouting:
-    """Per-component compute-target routing (§15). Targets are 'measured-preferred'
-    once accelerators are usable; today everything resolves to CPU (no backend)."""
+    """Where each compute-heavy component runs.
+
+    ``gpu_layers`` is the number of transformer layers offloaded to
+    ``generation_device`` — ``inference.devices.ALL_LAYERS`` when the whole model
+    fits, a computed count when only part of it does, 0 for the CPU path.
+    ``device_env`` pins the backend to that one device and must be applied before
+    llama.cpp is imported.
+    """
 
     prefill_target: str
     decode_target: str
     embedding_target: str
     rerank_target: str
     index_search_target: str
-    igpu_offload_layers: int
+    gpu_layers: int
+    generation_device: str = "CPU"
+    device_kind: str = "cpu"                   # "discrete" | "integrated" | "cpu"
+    device_env: dict[str, str] = field(default_factory=dict)
+    # Context length and encoder placement are resolved with the device, not
+    # after it: on a small card the KV cache and the encoders compete with the
+    # weights for the same VRAM, so one budget has to decide all three.
+    context_length: int = 0
+    kv_budget_bytes: int = 0
+    encoder_gpu_layers: int = 0
     note: str = ""
 
 
 @dataclass(frozen=True)
 class FeatureGates:
-    """Enabled optional features for this session (§13, §21, §24)."""
+    """Enabled optional features for this session, each with its reason."""
 
     reranking: bool
     speculative_decoding: bool
@@ -120,6 +135,19 @@ class FeatureGates:
     hyde: bool
     multi_hop: bool
     code_execution: bool
+    web_access: bool = True
+    reasons: dict[str, str] = field(default_factory=dict)
+
+    def as_dict(self) -> dict[str, bool]:
+        return {
+            "reranking": self.reranking,
+            "speculative_decoding": self.speculative_decoding,
+            "adapters": self.adapters,
+            "hyde": self.hyde,
+            "multi_hop": self.multi_hop,
+            "code_execution": self.code_execution,
+            "web_access": self.web_access,
+        }
 
 
 @dataclass(frozen=True)

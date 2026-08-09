@@ -1,8 +1,8 @@
-"""Loopback HTTP API (Architecture §27, §29).
+"""Loopback HTTP API — the transport behind the local web UI.
 
-"Bound to the loopback interface only, for editor/IDE integrations;
-authenticated with a locally generated session token to prevent unintended
-cross-process access. It never binds to a public interface."
+Bound to the loopback interface only and authenticated with a locally generated
+session token, so nothing outside this machine can reach an assistant that can
+read the filesystem and run commands.
 
 Both invariants are enforced structurally here:
 
@@ -23,8 +23,8 @@ Built on the standard library (``http.server``) — no web framework, nothing ne
 to audit, consistent with the project's minimal-dependency design. Streaming uses
 Server-Sent Events over a chunked response.
 
-API contract (§27): submit request (streaming and non-streaming), cancel request,
-query current Session Plan and Capability Class, request re-provision.
+API: submit a request (streaming or not), approve or reject an action the
+assistant proposed, cancel, reset, read status, re-provision.
 """
 
 from __future__ import annotations
@@ -42,6 +42,10 @@ from .session import AriaSession, SessionBusyError
 # The ONLY hosts this server may bind to. There is deliberately no way to widen
 # this from the CLI — a public bind would violate §27/§29.
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+# Streaming a turn holds one worker for minutes at a time, and an approval must
+# be answerable while that is happening. ThreadingHTTPServer already gives a
+# thread per request, which is what makes the approval round-trip possible.
 
 _UI_FILE = Path(__file__).with_name("ui.html")
 
@@ -137,6 +141,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send_json({"error": "unauthorized: missing or bad token"}, 401)
         if path == "/api/status":
             return self._send_json(self.session.status())
+        if path == "/api/pending":
+            return self._send_json({"pending": self.session.pending_approvals()})
         if path == "/api/history":
             return self._send_json({"history": [
                 {"user": u, "assistant": a} for u, a in self.session.history]})
@@ -167,6 +173,20 @@ class _Handler(BaseHTTPRequestHandler):
             if not q:
                 return self._send_json({"error": "missing 'query'"}, 400)
             return self._stream_answer(q)
+        if path == "/api/approve":
+            # Answers an approval request raised by a turn that is still in
+            # flight on another thread. Arrives as its own request precisely so
+            # it can be served while the streaming response is blocked.
+            payload = self._read_json()
+            request_id = (payload.get("id") or "").strip()
+            approved = bool(payload.get("approved"))
+            if not request_id:
+                return self._send_json({"error": "missing 'id'"}, 400)
+            if not self.session.resolve_approval(request_id, approved):
+                return self._send_json(
+                    {"error": "no pending approval with that id (it may have "
+                              "timed out or the turn was cancelled)"}, 409)
+            return self._send_json({"id": request_id, "approved": approved})
         if path == "/api/cancel":
             self.session.cancel()
             return self._send_json({"cancelled": True})
@@ -186,7 +206,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
         def emit(event: dict) -> None:
-            self.wfile.write(f"data: {json.dumps(event)}\n\n".encode("utf-8"))
+            self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
             self.wfile.flush()
 
         try:
@@ -240,22 +260,26 @@ def serve(
     token: str | None = None,
     verbose: bool = False,
     open_browser: bool = False,
+    announce=None,
 ) -> None:
-    """Start the loopback API (blocking). Refuses any non-loopback bind."""
+    """Start the loopback API (blocking). Refuses any non-loopback bind.
+
+    ``announce`` receives the tokenized URL once the socket is bound, so the
+    caller decides how (and whether) to print it.
+    """
     _check_loopback(host)
     token = token or secrets.token_urlsafe(24)
     httpd = _ApiServer((host, port), _Handler, session=session, token=token,
                        verbose=verbose)
     url = f"http://{host}:{port}/?token={token}"
-    print(f"[api] ARIA listening on http://{host}:{port} (loopback only)", file=sys.stderr)
-    print(f"[api] token: {token}", file=sys.stderr)
-    print(f"[api] open the UI:  {url}", file=sys.stderr)
+    if announce:
+        announce(url)
     if open_browser:
         threading.Timer(0.5, lambda: _open(url)).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
-        print("\n[api] shutting down.", file=sys.stderr)
+        print(file=sys.stderr)
     finally:
         httpd.server_close()
         session.close()

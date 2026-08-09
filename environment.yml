@@ -1,15 +1,11 @@
 # ARIA — Conda environment specification.
 #
-# This is the primary, tracked dependency manifest for the project (per the
-# team convention of managing everything through Conda). Create or update the
-# environment with:
-#
 #     conda env create -f environment.yml      # first time
 #     conda env update -f environment.yml      # after this file changes
 #     conda activate aria
+#     pip install -e .                         # once, from the project root
 #
-# Phase 1 (Hardware Profiler) is intentionally lean. Later phases (inference,
-# retrieval, agent) will add their heavier dependencies here as they land.
+# Then:  python cli.py setup
 name: aria
 
 channels:
@@ -18,31 +14,29 @@ channels:
 dependencies:
   - python=3.11
 
-  # --- Phase 1 runtime -------------------------------------------------------
-  - psutil>=5.9        # portable CPU / RAM / disk / swap facts (required)
-  - numpy>=1.23        # optional for Phase 1: upgrades the memory-bandwidth
-                       # probe to a STREAM triad. Used heavily by later phases
-                       # (embeddings, dense index), so it lives here.
-
-  # --- Phase 5: Knowledge & Retrieval ---------------------------------------
-  - pypdf>=4           # PDF text extraction (prose extractor). Embeddings run
-                       # through the Phase-4 llama.cpp backend — no torch.
-
-  # --- Phase 4: Inference backend -------------------------------------------
-  # The mandatory GGUF backend (llama.cpp). Installed as a CPU-only prebuilt
-  # wheel from the project's CPU index — deliberately NOT the conda-forge build,
-  # which pulls a CUDA/Vulkan variant we don't want on the CPU-first path. A
-  # Vulkan/iGPU build is installed on purpose when the iGPU path is enabled.
+  - psutil>=5.9        # portable CPU / RAM / disk / swap facts
+  - numpy>=1.23        # the dense index, and the memory-bandwidth probe
+  - pypdf>=4           # PDF text extraction
   - pip
-  - pytest>=7          # runs the smoke tests in tests/
+  - pytest>=7          # the test suite
+  - ruff>=0.5          # linting
+
+  # --- Inference backend ------------------------------------------------------
+  # llama.cpp runs both generation and the encoders (embedding, reranking), so
+  # this is the only heavyweight dependency — no torch, no second runtime.
+  #
+  # The line below installs the portable CPU wheel. It works everywhere and is
+  # the right default for a machine with no usable GPU. If you HAVE a GPU,
+  # install a GPU-enabled build instead: ARIA will detect it, prefer it, and
+  # measure how much it actually helps. On the development machine that is the
+  # difference between 12 and 61 tokens per second.
   - pip:
       - --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
       - llama-cpp-python>=0.3
 
-  # --- Phase 8 (optional): iGPU acceleration via Vulkan ----------------------
-  # The CPU wheel above is the portable default. On a host whose integrated GPU
-  # measurably beats the CPU (`python cli.py tune` decides), replace it with a
-  # Vulkan build. Everything needed comes from conda — no system packages:
+  # --- GPU builds -------------------------------------------------------------
+  # Vulkan (vendor-neutral: NVIDIA, AMD, Intel — what this project was developed
+  # against). Everything needed comes from conda; no system packages:
   #
   #   conda create -n aria-vkbuild -c conda-forge python=3.11 pip cmake ninja \
   #       shaderc spirv-headers spirv-tools vulkan-loader
@@ -58,13 +52,15 @@ dependencies:
   #     $VK/bin/pip wheel llama-cpp-python==0.3.34 --no-binary llama-cpp-python -w /tmp/vkwheel --no-deps
   #   pip install /tmp/vkwheel/*.whl --force-reinstall --no-deps
   #
-  # Cap build parallelism (RAM), and revert with the CPU wheel above if it loses.
-  #
-  # A wheel already built for THIS machine is cached at:
-  #     ~/.cache/aria/wheels/llama_cpp_python-*-linux_x86_64.whl
-  # Reinstall it without rebuilding:
+  # Cap build parallelism (it is RAM-hungry). A wheel already built for THIS
+  # machine is cached at ~/.cache/aria/wheels/llama_cpp_python-*.whl and can be
+  # reinstalled without rebuilding:
   #     pip install ~/.cache/aria/wheels/llama_cpp_python-*.whl --force-reinstall --no-deps
-
-  # Install ARIA itself (editable) so the `aria-*` console commands work.
-  # Run this once after activating the env, from the project root:
-  #     pip install -e .
+  #
+  # CUDA (NVIDIA only, usually a little faster than Vulkan) has prebuilt wheels:
+  #     pip install llama-cpp-python \
+  #       --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu124 \
+  #       --force-reinstall --no-deps
+  #
+  # After changing the backend, re-run `python cli.py setup` so ARIA re-measures
+  # and re-selects the device.

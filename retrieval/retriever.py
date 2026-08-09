@@ -12,11 +12,12 @@ current Provisioning Plan.
 
 from __future__ import annotations
 
+import dataclasses
 import time
 
 from resource_manager.models import ProvisioningPlan
 
-from . import guard, query_pipeline
+from . import freshness, guard, query_pipeline
 from .dense_index import DenseIndex
 from .embedding import Embedder
 from .fusion import reciprocal_rank_fusion
@@ -40,11 +41,16 @@ class Retriever:
         hyde_enabled: bool = False,
         multi_hop_enabled: bool = False,
         gateway=None,
+        reranker_model_id: str = "",
+        reranker_gpu_layers: int = 0,
+        device_env: dict[str, str] | None = None,
     ):
         self._store = store
         self._plan = plan
         self._embedder = embedder
-        self._reranker = Reranker(rerank_enabled)
+        self._reranker = Reranker(
+            rerank_enabled, model_id=reranker_model_id,
+            gpu_layers=reranker_gpu_layers, device_env=device_env)
         self._candidates = candidates
         self._final_k = final_k
         self._rrf_k = rrf_k
@@ -62,6 +68,10 @@ class Retriever:
         guard.check(stamp, plan)                 # §24 — block on mismatch
 
         self._chunks = store.read_chunks()
+        # Recorded at ingestion; compared against `stat` on the few chunks that
+        # actually reach the model. Cheap enough to do on every query, which is
+        # what keeps an edited file from being quoted from the snapshot.
+        self._file_states = store.read_file_states()
         self._dense = DenseIndex(store.dir)
         self._dense.load()
         self._sparse = SparseIndex(store.dir)
@@ -153,13 +163,13 @@ class Retriever:
             top = candidates[:k]
 
         notes = list(extension_notes)
-        if not did_rerank:
+        if not did_rerank and self._reranker.enabled:
             notes.append(
-                "Reranking is gated off at this Capability Class (bi-encoder order)."
-                if not self._reranker.enabled else
-                "Reranking is enabled but no cross-encoder is provisioned; "
-                "returning fusion order (§16 bi-encoder-only path).")
+                "Cross-encoder unavailable "
+                f"({self._reranker.load_error or 'not provisioned'}); "
+                "returning the fusion order.")
 
+        top = self._mark_stale(top)
         return RetrievalResult(
             query=query, query_type=qtype, strategy=strategy,
             chunks=tuple(top), reranked=did_rerank,
@@ -181,12 +191,32 @@ class Retriever:
             subs = [query]
         # Sub-questions run the PLAIN path (no further expansion/decomposition).
         results = [self.retrieve(s, k=k, _allow_extensions=False) for s in subs]
-        merged = merge_multihop(results, k=k, rrf_k=self._rrf_k)
+        merged = tuple(self._mark_stale(list(merge_multihop(results, k=k, rrf_k=self._rrf_k))))
         return RetrievalResult(
             query=query, query_type="complex", strategy="multi-hop+hybrid",
             chunks=merged, reranked=any(r.reranked for r in results),
             latency=StageLatency(total_ms=round(_ms(t_start), 2)),
             notes=(f"Multi-hop: decomposed into {len(subs)} sub-question(s).",))
+
+    # ------------------------------------------------------------ freshness
+    def _mark_stale(self, scored: list[ScoredChunk]) -> list[ScoredChunk]:
+        """Flag chunks whose source file has changed or gone since indexing.
+
+        Costs one ``stat`` per distinct path among the handful being returned.
+        Nothing is dropped here — a stale hit is still the right *pointer*, and
+        deleting it would lose the one useful thing it carries. The caller
+        decides how to present it; what must not happen is the excerpt being
+        shown as current text.
+        """
+        if not scored or not self._file_states:
+            return scored
+        stale = freshness.stale_sources(
+            (sc.chunk.source.path for sc in scored), self._file_states)
+        if not stale:
+            return scored
+        return [dataclasses.replace(sc, stale=stale[sc.chunk.source.path])
+                if sc.chunk.source.path in stale else sc
+                for sc in scored]
 
     def _ensure_embedder(self) -> None:
         if not self._embedder_loaded:

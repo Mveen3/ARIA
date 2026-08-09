@@ -94,6 +94,39 @@ def test_query_classification(q, expected):
 
 
 # --------------------------------------------------- compatibility guard (§24)
+def test_browser_and_editor_state_is_never_indexed(tmp_path, monkeypatch):
+    """Regression: entries like ".config/google-chrome" sat in SKIP_DIRS, which
+    is matched one directory name at a time, so they never fired. 758 chunks of
+    Chrome profile data — extension manifests, a password-strength wordlist —
+    were indexed and came back as "sources" for questions about the user's own
+    files."""
+    from retrieval import extractors
+    from retrieval.extractors import iter_source_files
+
+    # pytest's tmp_path lives under /tmp, which is (correctly) never indexed.
+    monkeypatch.setattr(extractors, "SKIP_PREFIXES", ("/proc", "/sys", "/dev"))
+    home = tmp_path / "home"
+    noise = [
+        home / ".config/google-chrome/Default/Extensions/abc/manifest.json",
+        home / ".config/google-chrome/ZxcvbnData/3/english_wikipedia.txt",
+        home / ".mozilla/firefox/profile/prefs.js",
+        home / ".local/share/Trash/files/deleted.md",
+        home / ".vscode/extensions/some.ext/bundle.js",
+        home / "project/node_modules/left-pad/index.js",
+    ]
+    keep = [home / "Documents/notes.md", home / ".bashrc",
+            home / "project/src/main.py", home / "project/extensions/mine.py"]
+    for path in noise + keep:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("content here\nmore content\n")
+
+    found = {str(p) for p in iter_source_files(home)}
+    for path in noise:
+        assert str(path) not in found, f"should not index {path}"
+    for path in keep:
+        assert str(path) in found, f"should index {path}"
+
+
 def _stamp(**over):
     base = dict(schema_version="index.v1", embedding_model_id="bge-small-en-v1.5",
                 embedding_model_version="1.5", embedding_dim=384,
@@ -177,6 +210,150 @@ def test_end_to_end_ingest_and_search(tmp_path, monkeypatch):
     # Incremental: re-ingest reuses (no re-embed).
     stats2 = ingest_paths([corpus], plan=plan, store=store, embedder=emb, pdf=False)
     assert stats2.files_reused == 2 and stats2.files_embedded == 0
+
+
+# --------------------------------------------------------------------------- #
+# Freshness: the index is a snapshot, and the machine keeps moving.           #
+# --------------------------------------------------------------------------- #
+def _corpus_and_store(tmp_path, monkeypatch):
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    (corpus / "notes.md").write_text("# Notes\n\nThe deploy key lives in vault A.\n")
+    store = IndexStoreFor(tmp_path, monkeypatch)
+    return corpus, store
+
+
+def IndexStoreFor(tmp_path, monkeypatch):
+    from retrieval.store import IndexStore
+
+    store = IndexStore("unit")
+    monkeypatch.setattr(store, "dir", tmp_path / "index")
+    return store
+
+
+def test_unchanged_rescan_skips_reading_files_entirely(tmp_path, monkeypatch):
+    """The startup refresh must not open files whose stat is unchanged.
+
+    This is the whole reason refreshing on every run is affordable: on a home
+    directory it is the difference between a sub-second walk and a multi-second
+    read of every indexed file.
+    """
+    from retrieval import ingest as ingest_mod
+    from retrieval.ingest import ingest_paths
+
+    corpus, store = _corpus_and_store(tmp_path, monkeypatch)
+    plan, emb = _Plan(), _FakeEmbedder()
+    ingest_paths([corpus], plan=plan, store=store, embedder=emb, pdf=False)
+
+    opened = []
+    real_extract = ingest_mod.extract
+    monkeypatch.setattr(ingest_mod, "extract",
+                        lambda p: (opened.append(str(p)), real_extract(p))[1])
+
+    stats = ingest_paths([corpus], plan=plan, store=store, embedder=emb, pdf=False)
+    assert opened == [], "an unchanged file was read during the refresh"
+    assert stats.files_reused == 1 and stats.files_embedded == 0
+    assert stats.chunks_total > 0, "reported an empty index on a no-op refresh"
+
+
+def test_refresh_picks_up_a_file_added_after_indexing(tmp_path, monkeypatch):
+    from retrieval.ingest import ingest_paths
+    from retrieval.retriever import Retriever
+
+    corpus, store = _corpus_and_store(tmp_path, monkeypatch)
+    plan, emb = _Plan(), _FakeEmbedder()
+    ingest_paths([corpus], plan=plan, store=store, embedder=emb, pdf=False)
+
+    (corpus / "later.md").write_text("# Later\n\nThe backup runs at 3am on Tuesdays.\n")
+    stats = ingest_paths([corpus], plan=plan, store=store, embedder=emb, pdf=False)
+    assert stats.files_embedded == 1 and stats.files_reused == 1
+
+    r = Retriever(store, plan, embedder=emb, rerank_enabled=False, final_k=4)
+    paths = {sc.chunk.source.path for sc in r.retrieve("when does the backup run").chunks}
+    assert any("later.md" in p for p in paths)
+
+
+def test_refresh_reembeds_an_edited_file_and_drops_a_deleted_one(tmp_path, monkeypatch):
+    from retrieval.ingest import ingest_paths
+    from retrieval.retriever import Retriever
+
+    corpus, store = _corpus_and_store(tmp_path, monkeypatch)
+    (corpus / "gone.md").write_text("# Gone\n\nThis file is about to be deleted.\n")
+    plan, emb = _Plan(), _FakeEmbedder()
+    ingest_paths([corpus], plan=plan, store=store, embedder=emb, pdf=False)
+
+    (corpus / "notes.md").write_text("# Notes\n\nThe deploy key MOVED to vault B.\n")
+    (corpus / "gone.md").unlink()
+    stats = ingest_paths([corpus], plan=plan, store=store, embedder=emb, pdf=False)
+    assert stats.files_embedded == 1 and stats.files_removed == 1
+
+    r = Retriever(store, plan, embedder=emb, rerank_enabled=False, final_k=4)
+    texts = " ".join(sc.chunk.text for sc in r.retrieve("deploy key vault").chunks)
+    assert "vault B" in texts and "vault A" not in texts
+    assert "gone.md" not in " ".join(
+        sc.chunk.source.path for sc in r.retrieve("deleted file").chunks)
+
+
+def test_chunk_is_marked_stale_when_its_file_changes_mid_session(tmp_path, monkeypatch):
+    """The dangerous case: an edit *after* the retriever loaded the index.
+
+    Nothing re-indexes here — this is what protects a live session, and it is
+    why the excerpt must never be presented as the file's current contents.
+    """
+    from retrieval import freshness
+    from retrieval.ingest import ingest_paths
+    from retrieval.retriever import Retriever
+
+    corpus, store = _corpus_and_store(tmp_path, monkeypatch)
+    plan, emb = _Plan(), _FakeEmbedder()
+    ingest_paths([corpus], plan=plan, store=store, embedder=emb, pdf=False)
+
+    r = Retriever(store, plan, embedder=emb, rerank_enabled=False, final_k=4)
+    assert all(sc.stale == "" for sc in r.retrieve("deploy key vault").chunks)
+
+    (corpus / "notes.md").write_text("# Notes\n\nCompletely different contents now.\n")
+    hits = r.retrieve("deploy key vault").chunks
+    assert hits and all(sc.stale == freshness.CHANGED for sc in hits)
+
+    (corpus / "notes.md").unlink()
+    hits = r.retrieve("deploy key vault").chunks
+    assert hits and all(sc.stale == freshness.MISSING for sc in hits)
+
+
+def test_stale_excerpt_is_replaced_by_the_files_current_text(tmp_path, monkeypatch):
+    """A stale hit is re-read from disk, not handed to the model as a chore.
+
+    Asking a small model to "read the file to see what it says now" does not
+    work — in a live session it went off to crontab and a web search instead of
+    calling read_file on the path it had just been given. The path is known and
+    the file is local, so the excerpt is refreshed here.
+    """
+    from orchestration.orchestrator import Orchestrator
+    from retrieval.ingest import ingest_paths
+    from retrieval.retriever import Retriever
+
+    corpus, store = _corpus_and_store(tmp_path, monkeypatch)
+    plan, emb = _Plan(), _FakeEmbedder()
+    ingest_paths([corpus], plan=plan, store=store, embedder=emb, pdf=False)
+    r = Retriever(store, plan, embedder=emb, rerank_enabled=False, final_k=4)
+
+    orch = Orchestrator.__new__(Orchestrator)
+    orch._ground, orch._retriever = True, r
+
+    block, sources = orch._ground_query("where does the deploy key live")
+    assert "vault A" in block and sources
+
+    (corpus / "notes.md").write_text("# Notes\n\nThe deploy key MOVED to vault B.\n")
+    block, sources = orch._ground_query("where does the deploy key live")
+    assert "vault A" not in block, "stale excerpt was injected as current text"
+    assert "vault B" in block, "the current contents were not substituted in"
+    assert "notes.md" in block and sources
+
+    # Deleted: nothing to re-read, so the model is told plainly.
+    (corpus / "notes.md").unlink()
+    block, _ = orch._ground_query("where does the deploy key live")
+    assert "vault A" not in block and "vault B" not in block
+    assert "[STALE]" in block
 
 
 if __name__ == "__main__":

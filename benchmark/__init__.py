@@ -1,4 +1,4 @@
-"""Benchmarking & Self-Tuning (Architecture §21, §24, §32 — Build Order Phase 8).
+"""Benchmarking & self-tuning — measure each optional feature, keep the winners.
 
 Phase 8 adds the *optional* extensions — speculative decoding, task adapters,
 HyDE, multi-hop retrieval, and additional backends — with one rule from the spec
@@ -18,4 +18,4 @@ enabled because it sounds good; it is enabled because it was faster here.
 from .models import ExtensionResult, TuningReport
 from .tuner import load_decisions, run_tuning
 
-__all__ = ["ExtensionResult", "TuningReport", "run_tuning", "load_decisions"]
+__all__ = ["ExtensionResult", "TuningReport", "load_decisions", "run_tuning"]
