@@ -409,7 +409,3 @@ Everything setup decides is written to `data/setup.json`. Set `ARIA_HOME` to
 relocate `data/`.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design in depth.
-
-## License
-
-TBD.
