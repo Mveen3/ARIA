@@ -40,7 +40,7 @@ from urllib.parse import parse_qs, urlparse
 from .session import AriaSession, SessionBusyError
 
 # The ONLY hosts this server may bind to. There is deliberately no way to widen
-# this from the CLI — a public bind would violate §27/§29.
+# this from the CLI — a public bind would expose it to the network.
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 # Streaming a turn holds one worker for minutes at a time, and an approval must
@@ -58,7 +58,7 @@ def _check_loopback(host: str) -> None:
     if host not in _LOOPBACK_HOSTS:
         raise LoopbackOnlyError(
             f"Refusing to bind the ARIA API to '{host}'. The local API is "
-            "loopback-only by design (§27, §29); it must never be reachable from "
+            "loopback-only by design; it must never be reachable from "
             "outside this machine.")
 
 
@@ -122,7 +122,7 @@ class _Handler(BaseHTTPRequestHandler):
             return True
         self._send_json(
             {"error": "forbidden: this API only accepts requests addressed to "
-                      "localhost (see §27, §29)"}, 403)
+                      "localhost only"}, 403)
         return False
 
     # ------------------------------------------------------------------ GET

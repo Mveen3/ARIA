@@ -1,9 +1,9 @@
-"""Phase 4 smoke tests — Inference Subsystem contracts & invariants.
+"""Inference smoke tests — subsystem contracts and invariants.
 
 Split into two groups:
 
   * Model-independent (always run): manifest integrity, the Model Registry's
-    verification/refusal behaviour (§20), and the Prefix-KV cache (§18) — none of
+    verification/refusal behaviour, and the Prefix-KV cache — none of
     which need the multi-GB model file, so they pass on CI.
   * Model-dependent (skipped if the GGUF isn't provisioned): a real load +
     metadata read + short generation + prefix-cache reuse.
@@ -48,7 +48,7 @@ def test_registry_refuses_unprovisioned(tmp_path):
 
 
 def test_registry_rejects_bad_hash(tmp_path):
-    """A file present but not matching its pinned hash must never load (§20)."""
+    """A file present but not matching its pinned hash must never load."""
     reg = ModelRegistry(models_dir=tmp_path)
     entry = entry_for_tier("XS")
     # Write a decoy file with the right *name* but wrong *content*.
@@ -84,7 +84,7 @@ def test_prefix_cache_evict_all():
 
 # ---------------------------------------------------------------- recalibrate
 def test_apply_measurement_replaces_estimate():
-    """A real measurement replaces only the measured tier's estimate (§10 on-demand)."""
+    """A real measurement replaces only the measured tier's estimate."""
     from calibration import calibrate_host
     from inference.models import GenerationStats
     from inference.recalibrate import apply_measurement
@@ -115,7 +115,7 @@ def test_real_load_metadata_and_generate():
     plan = plan_session()
     engine = InferenceEngine(plan)
     meta = engine.load()
-    # Real metadata read from the GGUF (replaces Phase 3's estimates).
+    # Real metadata read from the GGUF (replaces planning's estimates).
     assert meta.n_layers > 0 and meta.n_kv_heads > 0 and meta.context_ceiling > 0
 
     chunks = list(engine.chat_stream("Say the word 'ok'.", max_tokens=16))
@@ -127,11 +127,10 @@ def test_real_load_metadata_and_generate():
 def test_prefix_cache_is_off_on_a_gpu_and_on_for_cpu_inference():
     """The Prefix-KV cache is a CPU optimization and a GPU liability.
 
-    Measured on an RTX 3050: restoring a cached 1139-token prefix took 523 ms
-    against 486 ms to simply recompute it, and each save allocated a
-    context-sized buffer (302 MiB at 8192 tokens) plus two copies. Ten chat
-    turns grew resident memory 1.1 → 6.2 GiB and segfaulted machines with less
-    headroom; with the cache off the same ten turns held flat at 2.2 GiB.
+    On a 4 GiB discrete GPU, restoring a cached 1139-token prefix costs 523 ms against
+    486 ms to recompute it, and each save allocates a context-sized buffer
+    (302 MiB at 8192 tokens) plus two copies — ten turns take resident memory
+    from 1.1 to 6.2 GiB. With the cache off, the same ten hold flat at 2.2 GiB.
     """
     from inference.engine import InferenceEngine
     from resource_manager.planner import plan_session
@@ -155,11 +154,11 @@ def test_prefix_cache_is_off_on_a_gpu_and_on_for_cpu_inference():
 
 @pytest.mark.skipif(not _model_available(), reason="M-tier model not provisioned")
 def test_repeated_turns_do_not_grow_resident_memory():
-    """The regression that produced the segfault: unbounded growth per turn.
+    """Resident memory must not grow without bound across turns.
 
-    Five short turns are enough — the leak ran at roughly 400 MiB each, so a
-    real one blows past this budget immediately, while normal allocator noise
-    stays well inside it.
+    Five short turns are enough: a per-turn leak of the kind this guards against
+    ran at roughly 400 MiB, so it blows past this budget immediately, while
+    normal allocator noise stays well inside it.
     """
     import psutil
 

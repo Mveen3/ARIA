@@ -1,8 +1,8 @@
-"""Thermal-sensor detection (Architecture §10, Thermal row).
+"""Thermal-sensor detection (Thermal row).
 
 The Profiler only reports *availability* of thermal/throttle sensors. Actually
 reading temperatures under load — to reach thermal steady state — is the
-Calibration Subsystem's job (§10, sustained-load probe, Phase 2). Knowing
+Calibration Subsystem's job (the sustained-load probe). Knowing
 whether sensors exist tells the later phases whether sustained-vs-peak behaviour
 can be observed on this host at all.
 """

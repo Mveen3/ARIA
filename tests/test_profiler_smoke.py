@@ -1,7 +1,7 @@
-"""Phase 1 smoke tests — verify the Capability Profile contract & invariants.
+"""Profiler smoke tests — the Capability Profile contract and invariants.
 
-These assert the acceptance-relevant properties of the Profiler (Architecture
-§11, §33) without depending on any particular hardware, so they pass on CI and
+These assert the Profiler's properties without depending on any particular
+hardware, so they pass on CI and
 on the target laptop alike:
 
   * the profile is immutable (frozen dataclasses),
@@ -83,7 +83,7 @@ def test_usability_requires_a_backend():
 
 
 def test_every_detected_gpu_is_in_scope():
-    """Discrete GPUs used to be reported and then deliberately ignored. They are
+    """A discrete GPU must be reported *and* selectable, never ignored. They are
     now the preferred generation device, so nothing may mark them out of scope."""
     p = _profile()
     for gpu in p.all_gpus:
@@ -91,6 +91,49 @@ def test_every_detected_gpu_is_in_scope():
     discrete = p.discrete_gpu
     if discrete is not None:
         assert discrete.kind == "discrete"
+
+
+def test_device_preference_is_discrete_then_integrated_then_cpu():
+    """The ordering rule, checked against synthetic devices.
+
+    Sorting on memory size instead of kind would invert this on a real laptop:
+    the integrated GPU reports 7.7 GiB of shared system RAM while the discrete
+    card has 4.0 GiB of its own, and the discrete card is several times faster.
+    """
+    from inference.devices import preferred_device
+    from profiler.accelerator import Accelerator, AcceleratorSurvey
+
+    def dev(name, kind, gib):
+        return Accelerator(name=name, description=name, backend="Vulkan",
+                           device_index=0, kind=kind,
+                           total_bytes=int(gib * 2**30), free_bytes=int(gib * 2**30),
+                           unified_memory=(kind == "integrated"))
+
+    igpu = dev("iGPU", "integrated", 7.7)
+    dgpu = dev("dGPU", "discrete", 4.0)
+
+    # Discrete wins even though the integrated device reports more memory.
+    survey = AcceleratorSurvey(devices=(igpu, dgpu), backend_supports_offload=True)
+    assert preferred_device(survey=survey).kind == "discrete"
+
+    # Order of enumeration must not matter.
+    survey = AcceleratorSurvey(devices=(dgpu, igpu), backend_supports_offload=True)
+    assert preferred_device(survey=survey).kind == "discrete"
+
+    # With no discrete card, the integrated one is used rather than the CPU.
+    survey = AcceleratorSurvey(devices=(igpu,), backend_supports_offload=True)
+    assert preferred_device(survey=survey).kind == "integrated"
+
+    # Two discrete cards: the larger one.
+    big = dev("big", "discrete", 12.0)
+    survey = AcceleratorSurvey(devices=(dgpu, big), backend_supports_offload=True)
+    assert preferred_device(survey=survey).total_bytes == big.total_bytes
+
+    # No GPU at all, or a backend that cannot offload → CPU (None).
+    assert preferred_device(survey=AcceleratorSurvey(
+        devices=(), backend_supports_offload=True)) is None
+    assert preferred_device(survey=AcceleratorSurvey(
+        devices=(igpu, dgpu), backend_supports_offload=False)) is None
 
 
 def test_usable_targets_are_subset_of_detected():

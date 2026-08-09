@@ -1,6 +1,6 @@
 """Lightweight thermal / frequency sampling for the sustained-load probe.
 
-Phase 1's Profiler reports whether thermal sensors *exist*; Phase 2 actually
+The Profiler reports whether thermal sensors *exist*; calibration actually
 *reads* them, but only while a load is running, to observe throttling. Reads are
 best-effort and return None when unavailable so the probe still works on hosts
 without exposed sensors (it just can't attribute a slowdown to temperature).

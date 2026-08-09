@@ -35,7 +35,7 @@ def render_text(p: CapabilityProfile) -> str:
     add = out.append
 
     add("=" * 68)
-    add(" ARIA — Host Capability Profile (Phase 1: Hardware Profiler)")
+    add(" ARIA — Host Capability Profile")
     add("=" * 68)
     add(_line("Schema", p.schema_version))
     add(_line("Generated (UTC)", p.generated_at))

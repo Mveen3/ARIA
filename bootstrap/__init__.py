@@ -1,7 +1,7 @@
-"""Phase 1 — setup.
+"""Setup — the one-time preparation pass.
 
 One command that profiles the machine, measures it, provisions everything it
-needs and tunes itself against what it measured. Everything Phase 2 needs is
+needs and tunes itself against what it measured. Everything a session needs is
 decided here and written to ``data/setup.json``.
 """
 

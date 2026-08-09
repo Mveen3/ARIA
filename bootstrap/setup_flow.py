@@ -1,8 +1,8 @@
-"""Phase 1 — setup.
+"""Setup — the one-time preparation pass.
 
 One pass that leaves the machine ready: profile it, measure it, decide what it
 can run, fetch that, index the user's files, and benchmark the optional features
-against the CPU baseline. Every decision lands in ``data/setup.json`` so Phase 2
+against the CPU baseline. Every decision lands in ``data/setup.json`` so a session
 starts instantly and never re-derives any of it.
 
 Two deliberate properties:
@@ -28,6 +28,7 @@ fast.
 
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 
@@ -146,6 +147,7 @@ def run_setup(console: Console | None = None) -> int:
                            f"{device.free_bytes / GIB:.1f} GiB free)")
         if survey.error:
             console.warn(f"GPU probe: {survey.error}")
+    _warn_if_gpu_unreachable(console, profile, survey)
 
     # --- 2. calibration ----------------------------------------------------
     with console.step("Calibration", index=2, total=TOTAL_STAGES) as step:
@@ -289,6 +291,56 @@ def run_setup(console: Console | None = None) -> int:
 # --------------------------------------------------------------------------- #
 # Stage helpers                                                               #
 # --------------------------------------------------------------------------- #
+def _gpu_label(gpu) -> str:
+    """A readable model name out of a raw PCI description.
+
+    ``lspci`` produces two shapes. In "<Vendor> Corporation <Chip> [Model Name]
+    (rev a1)" the useful part is bracketed; in "<Vendor>, Inc. [Vendor/Tag]
+    ModelName (rev ca)" the bracket is only a vendor tag and the model follows
+    it. A vendor tag carries no model number, which is how the two are told
+    apart.
+    """
+    raw = re.sub(r"\s*\(rev [^)]*\)", "", gpu.model or gpu.vendor or "GPU").strip()
+    bracketed = re.search(r"\[([^\]]+)\]", raw)
+    if not bracketed:
+        return raw
+    inner, tail = bracketed.group(1).strip(), raw.split("]")[-1].strip()
+    # A vendor tag has no model number in it; prefer whatever follows.
+    if tail and not re.search(r"\d", inner):
+        return tail
+    return inner
+
+
+def _warn_if_gpu_unreachable(console, profile, survey) -> None:
+    """Say so when the machine has a GPU the inference backend cannot reach.
+
+    Device preference is dGPU -> iGPU -> CPU, but it can only choose between the
+    devices llama.cpp registered. A CPU-only wheel registers none, so a laptop
+    with a discrete card silently runs on the CPU at roughly a fifth of the
+    speed, and nothing about the result says why. The hardware profiler reads
+    the GPU from sysfs regardless of what any backend can drive, so comparing
+    the two is what turns a silent downgrade into an actionable message.
+    """
+    if survey.backend_supports_offload:
+        return
+    physical = [g for g in profile.all_gpus if (g.model or g.vendor)]
+    if not physical:
+        return                      # genuinely CPU-only machine; nothing to say
+    # Name the discrete card first when there is one — it is the whole reason
+    # this message is worth printing.
+    physical.sort(key=lambda g: 0 if g.vram_total_bytes else 1)
+    names = ", ".join(_gpu_label(g) for g in physical)
+    console.warn(
+        f"This machine has a GPU ({names}) but the installed llama-cpp-python "
+        "cannot use it, so ARIA will run on the CPU — several times slower.\n"
+        "  To fix it, install a GPU build and re-run setup:\n"
+        "    Vulkan (any vendor)  see README.md, 'Installing a GPU build'\n"
+        "    CUDA (NVIDIA only)   pip install llama-cpp-python --force-reinstall "
+        "--no-deps \\\n"
+        "                           --extra-index-url "
+        "https://abetlen.github.io/llama-cpp-python/whl/cu124")
+
+
 def _hardware_summary(profile, survey) -> str:
     cpu = profile.cpu
     parts = [(f"{cpu.model.split('with')[0].strip()} · "

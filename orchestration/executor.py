@@ -1,9 +1,8 @@
 """Execution — running approved actions on the real machine.
 
-The sandbox this replaces (bubblewrap: tmpfs root, one writable directory, no
-network) made ARIA safe by making it blind. An assistant that cannot see
-``/etc``, cannot read ``journalctl`` and cannot install a missing package is not
-a machine assistant. So execution is now direct, and the guarantees moved:
+Execution is direct: an assistant that cannot see ``/etc``, read ``journalctl``
+or install a missing package is not a machine assistant. The guarantees therefore
+sit around the execution rather than under it:
 
     what may run      → :mod:`orchestration.safety` classifies every action, and
                         anything that changes the machine needs the user's

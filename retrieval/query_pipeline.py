@@ -1,15 +1,15 @@
-"""Query classification and strategy selection (Architecture §24).
+"""Query classification and strategy selection.
 
-"Classify each query with cheap heuristics (patterns for exact references,
-comparisons, code symbols; length and keyword signals) and select a strategy. A
-model-based classifier is an optional extension, never a core dependency."
+Each query is classified with cheap heuristics — patterns for exact references,
+comparisons and code symbols, plus length and keyword signals — and mapped to a
+strategy:
 
     | Query type | Intent                          | Strategy          |
     | Lexical     | exact identifier/section/symbol | Sparse (BM25)     |
     | Factoid     | direct semantic lookup          | Dense + rerank    |
     | Complex     | conceptual / trade-off          | Hybrid + rerank   |
 
-Whether rerank actually runs is decided later by the class gate (§24); this only
+Whether rerank actually runs is decided later by the class gate; this only
 picks the *strategy*.
 """
 

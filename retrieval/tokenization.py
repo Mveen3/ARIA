@@ -1,9 +1,8 @@
-"""Code-aware tokenization for the sparse (BM25) index (Architecture §23).
+"""Code-aware tokenization for the sparse (BM25) index.
 
-"BM25 over tokenized chunks, with tokenization that preserves technical terms,
-identifiers, hyphenated tokens, and code symbols intact." A naive word-splitter
-would shred ``get_user_id``, ``std::vector``, ``kebab-case`` and ``v1.2`` into
-useless fragments; this tokenizer keeps them whole while ALSO emitting their
+A naive word-splitter would shred ``get_user_id``, ``std::vector``, ``kebab-case``
+and ``v1.2`` into useless fragments. This tokenizer keeps technical terms,
+identifiers, hyphenated tokens and code symbols whole while ALSO emitting their
 sub-parts, so a search for either the whole identifier or a part still matches.
 """
 

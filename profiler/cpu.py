@@ -1,4 +1,4 @@
-"""CPU detection (Architecture §10, CPU row + ISA rule).
+"""CPU detection (CPU row, plus the ISA rule).
 
 Reports vendor, model, core counts, clocks and the ISA feature set. The ISA
 rule is enforced here in two steps:
@@ -23,7 +23,7 @@ from .models import CPUInfo, ISAFeature
 from .util import read_int, read_text
 
 # Canonical feature -> the set of raw OS flag tokens that imply it. We report a
-# small, decision-relevant set (the same set named in §10).
+# small, decision-relevant set (the same set named).
 _X86_FEATURE_FLAGS = {
     "AVX2": {"avx2"},
     "AVX-512": {

@@ -1,8 +1,8 @@
-"""Phase 5 smoke tests — Knowledge & Retrieval contracts & invariants.
+"""Retrieval smoke tests — indexing and search contracts and invariants.
 
 Model-independent by design: they exercise tokenization, chunking, the sparse
 (BM25) index, RRF fusion, query classification, and — the key correctness
-invariant — the Index Compatibility Guard (§24), all without the embedding model.
+invariant — the Index Compatibility Guard, all without the embedding model.
 A tiny end-to-end ingest+search over synthetic docs uses a fake embedder so it
 runs on CI without the GGUF.
 
@@ -93,7 +93,7 @@ def test_query_classification(q, expected):
     assert query_pipeline.classify(q) == expected
 
 
-# --------------------------------------------------- compatibility guard (§24)
+# --------------------------------------------------- compatibility guard
 def test_browser_and_editor_state_is_never_indexed(tmp_path, monkeypatch):
     """Regression: entries like ".config/google-chrome" sat in SKIP_DIRS, which
     is matched one directory name at a time, so they never fired. 758 chunks of

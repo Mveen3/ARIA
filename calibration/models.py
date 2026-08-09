@@ -1,11 +1,11 @@
-"""Calibration Record data model (Architecture §11).
+"""Calibration Record data model.
 
 Same invariant as the Capability Profile: **immutable once produced**, enforced
 structurally with ``frozen=True`` dataclasses and ``tuple`` collections. The
 whole tree is plain, JSON-serializable data — it is the contract the Resource
-Manager (Phase 3) consumes, and it is what gets cached to disk between runs.
+Manager consumes, and it is what gets cached to disk between runs.
 
-Every performance figure carries a ``measured`` flag. In Phase 2 the host-level
+Every performance figure carries a ``measured`` flag. The host-level
 probes (bandwidth, compute, sustained-load) are genuinely *measured*, while the
 per-tier decode/prefill numbers are *estimated* from a roofline model
 (``measured=False``) because no inference backend exists yet. Downstream code can
@@ -57,7 +57,7 @@ class ComputeResult:
 
 @dataclass(frozen=True)
 class SustainedLoadResult:
-    """The centerpiece of Phase 2 (§10, sustained-load probe).
+    """The centerpiece of calibration: the sustained-load probe.
 
     Runs a heavy compute+memory kernel long enough to approach thermal steady
     state, so the reported throughput reflects *sustained* rather than *peak*
@@ -83,11 +83,11 @@ class SustainedLoadResult:
 
 @dataclass(frozen=True)
 class TierEstimate:
-    """Roofline estimate for one model tier (§15 tier table).
+    """Roofline estimate for one model tier.
 
-    ``measured`` is False in Phase 2: these are derived from the measured host
+    ``measured`` is False here: these are derived from the measured host
     limits, not from running a model. ``meets_class_decode_slo`` records the
-    highest Capability Class whose decode SLO (§6) the estimate satisfies.
+    highest Capability Class whose decode SLO the estimate satisfies.
     """
 
     tier: str
@@ -107,7 +107,7 @@ class TierEstimate:
 class BudgetAssumptions:
     """The simplified memory math used to decide which tiers 'fit' for the
     purpose of *classification only*. The authoritative budgeting is the Resource
-    Manager's job (Phase 3, §14); this is a stable echo so the class is
+    Manager's job; this is a stable echo so the class is
     reproducible and explainable."""
 
     ram_total_gib: float
@@ -119,7 +119,7 @@ class BudgetAssumptions:
 
 @dataclass(frozen=True)
 class CalibrationRecord:
-    """Immutable output of Calibration (§11), cached and consumed downstream."""
+    """Immutable output of Calibration, cached and consumed downstream."""
 
     schema_version: str
     generated_at: str                       # UTC ISO-8601
@@ -131,18 +131,18 @@ class CalibrationRecord:
     compute: ComputeResult
     sustained_load: SustainedLoadResult
 
-    # --- Estimated model-level throughput (roofline, pending Phase 4) ---------
+    # --- Estimated model-level throughput (roofline, pending measurement) -----
     budget_assumptions: BudgetAssumptions
     tier_estimates: tuple[TierEstimate, ...]
 
-    # --- Finalized classification (§6, §11) -----------------------------------
+    # --- Finalized classification -----------------------------------
     provisional_class_from_profile: str
     finalized_capability_class: str
     class_rationale: str
 
     # --- Not calibratable yet (honest placeholders) ---------------------------
-    encoder_calibrated: bool                 # pending Phase 5 (Knowledge & Retrieval)
-    index_search_calibrated: bool            # pending Phase 5
+    encoder_calibrated: bool                 # pending retrieval calibration
+    index_search_calibrated: bool            # pending retrieval calibration
 
     estimated: bool                          # True while any core figure is an estimate
     from_cache: bool

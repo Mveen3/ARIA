@@ -37,7 +37,7 @@ _TIMEOUT = 120
 
 
 class IntegrityError(RuntimeError):
-    """Raised when a model file fails hash verification (§20: rejected, never loaded)."""
+    """Raised when a model file fails hash verification (: rejected, never loaded)."""
 
 
 class NotProvisionedError(RuntimeError):
@@ -145,7 +145,7 @@ class ModelRegistry:
         return self._resolve_entry(entry)
 
     def _resolve_entry(self, entry: ManifestEntry) -> Path:
-        """Verified local path for a manifest entry, or refuse (§20).
+        """Verified local path for a manifest entry, or refuse.
 
         Never downloads (that is provisioning). Re-verifies on resolve so a file
         tampered with after download is still caught before loading.
@@ -220,7 +220,7 @@ class ModelRegistry:
         Verification is not cheap on a multi-gigabyte model, and it runs on every
         resolve. Caching within a single process keeps the guarantee intact — the
         key changes the moment the file does — while a session that loads the
-        model, a draft and an encoder no longer spends half a minute re-reading
+        model, a draft and an encoder does not spend half a minute re-reading
         files it hashed seconds ago.
         """
         try:

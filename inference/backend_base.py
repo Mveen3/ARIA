@@ -1,10 +1,9 @@
-"""Backend Contract (Architecture §19).
+"""Backend Contract.
 
-"Backends conform to one Backend Contract behind the Gateway." The Gateway holds
-a backend implementing this interface and never reaches around it; optional
-backends (OpenVINO IR, ONNX encoders) implement the same contract later so the
-system stays fully functional with the mandatory GGUF backend alone (§19
-backend-independence invariant).
+Every backend implements this interface and the Gateway never reaches around it,
+so optional backends (OpenVINO IR, ONNX encoders) can be added later without the
+rest of the system noticing, and everything stays fully functional with the
+GGUF backend alone.
 
 The contract is deliberately low-level (tokens, eval, sample, state) — the
 Prefix-KV cache and streaming/boundary logic live in the Gateway on top of it, so
@@ -27,8 +26,7 @@ class Backend(ABC):
              gpu_layers: int, lora_path: str | None = None) -> None:
         """Load a model file onto the configured compute target(s).
 
-        ``gpu_layers`` is the accelerator offload count from the Session Plan
-        (§15); ``lora_path`` optionally applies a task adapter at load time (§21).
+        ``gpu_layers`` is the accelerator offload count from the Session Plan; ``lora_path`` optionally applies a task adapter at load time.
         """
 
     @abstractmethod
@@ -37,7 +35,7 @@ class Backend(ABC):
 
     @abstractmethod
     def metadata(self) -> ModelMetadata:
-        """Real model metadata read from the file header (§19)."""
+        """Real model metadata read from the file header."""
 
     @abstractmethod
     def tokenize(self, text: str, *, add_bos: bool = False, special: bool = False) -> list[int]:
@@ -67,7 +65,7 @@ class Backend(ABC):
 
     @abstractmethod
     def save_state(self) -> Any:
-        """Snapshot the current KV/context state (for the Prefix-KV cache, §18)."""
+        """Snapshot the current KV/context state, for the Prefix-KV cache."""
 
     @abstractmethod
     def load_state(self, state: Any) -> None:

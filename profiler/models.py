@@ -1,12 +1,12 @@
-"""Capability Profile data model (Architecture §10–§11).
+"""Capability Profile data model.
 
-Invariant (§11): the Capability Profile is *immutable once produced*. This is
+Invariant: the Capability Profile is *immutable once produced*. This is
 enforced structurally — every dataclass is ``frozen=True`` and every collection
 field is a ``tuple``, so a consumer cannot mutate ground truth after the fact.
 
 The whole tree is plain data (no behaviour beyond serialization helpers), which
 keeps it trivially JSON-serializable for logging and for hand-off to the
-Calibration Subsystem (Phase 2) and Resource Manager (Phase 3).
+Calibration Subsystem and Resource Manager.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ SCHEMA_VERSION = "profile.v1"
 class ISAFeature:
     """One CPU instruction-set feature.
 
-    Per the ISA rule (§10) a feature is only *usable* if it is genuinely present
+    Per the ISA rule a feature is only *usable* if it is genuinely present
     on this host AND an installed backend can actually use it. A feature present
     but with no backend to exploit it is reported present-but-unusable.
     """
@@ -35,7 +35,7 @@ class ISAFeature:
 
 @dataclass(frozen=True)
 class BandwidthMeasurement:
-    """Result of the sustained memory-bandwidth micro-probe (§10, memory-bandwidth rule).
+    """Result of the sustained memory-bandwidth micro-probe.
 
     Bandwidth is first-class because decode throughput on integrated-memory
     hosts is bandwidth-bound. It is *measured*, never inferred from spec sheets.
@@ -131,10 +131,9 @@ class ThermalInfo:
 
 @dataclass(frozen=True)
 class BackendInfo:
-    """An inference/encoder backend and its execution providers (§8, §19).
+    """An inference/encoder backend and its execution providers.
 
-    Phase 1 only *detects* backends; it loads nothing. The mandatory GGUF
-    backend and optional plugins arrive in Phase 4+. Their absence here is what
+    The Profiler only *detects* backends; it loads nothing. Their absence is what
     drives the honest present-but-unusable reporting of ISA features and
     accelerators.
     """
@@ -150,11 +149,11 @@ class BackendInfo:
 
 @dataclass(frozen=True)
 class ComputeTarget:
-    """A physical execution resource plus the backends that can drive it (§11).
+    """A physical execution resource plus the backends that can drive it.
 
     ``preference_rank`` here is *provisional*: a heuristic ordering. The
     measured-preference order is finalized by the Calibration Subsystem in
-    Phase 2, which is why the Profiler labels this explicitly.
+    calibration, which is why the Profiler labels this explicitly.
     """
 
     name: str
@@ -176,12 +175,12 @@ class PlatformInfo:
 
 @dataclass(frozen=True)
 class CapabilityProfile:
-    """The single immutable structure the whole system treats as ground truth (§11).
+    """The single immutable structure the whole system treats as ground truth.
 
-    Contains every detected field (§10) plus the normalized list of usable
+    Contains every detected field plus the normalized list of usable
     compute targets in (provisional) preference order and a provisional
     Capability Class label. The class is *finalized* by combining this with the
-    Calibration Record in Phase 2.
+    Calibration Record.
     """
 
     schema_version: str

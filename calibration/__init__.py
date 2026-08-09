@@ -3,15 +3,15 @@
 After the Hardware Profiler establishes *what* the host is, Calibration measures
 *how fast* it actually is — and, crucially, how fast it stays under sustained
 load once it heats up. It emits an immutable Calibration Record and, combined
-with the Capability Profile, **finalizes** the Capability Class that Phase 1 only
-marked provisional.
+with the Capability Profile, **finalizes** the Capability Class the Profiler
+could only mark provisional.
 
-Honest scope note (see docs/PHASE2_TECHNICAL.md): the inference backend does not
-exist until Phase 4, so Phase 2 cannot run a real model. It therefore *measures*
-the host's fundamental limits (sustained memory bandwidth, compute throughput,
-and the sustained-vs-peak thermal ratio) and *estimates* per-tier decode/prefill
-throughput from a roofline model. Every estimate is labelled as such, and Phase 4
-re-calibration replaces estimates with real measurements behind this same record.
+Calibration runs before any model is loaded, so it cannot time a real one. It
+*measures* the host's fundamental limits (sustained memory bandwidth, compute
+throughput, and the sustained-vs-peak thermal ratio) and *estimates* per-tier
+decode/prefill throughput from a roofline model. Every estimate is labelled as
+such; once the chosen model is loaded, re-calibration replaces the estimates
+with real measurements behind this same record.
 
 Public entry points:
 

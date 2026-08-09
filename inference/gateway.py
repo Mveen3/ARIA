@@ -1,9 +1,9 @@
-"""Inference Gateway (Architecture §19).
+"""Inference Gateway.
 
 The single interface the rest of the system uses for inference, identical
-regardless of which backend is active (§19 invariant). It composes the mandatory
-GGUF backend, the Prefix-KV cache (§18), and streaming with boundary signals
-(§18) into the operations the spec lists:
+regardless of which backend is active. It composes the mandatory
+GGUF backend, the Prefix-KV cache, and streaming with boundary signals into one
+set of operations:
 
     load_model(plan) / unload_model()
     model_metadata()
@@ -14,7 +14,7 @@ GGUF backend, the Prefix-KV cache (§18), and streaming with boundary signals
     cancel()
 
 All routing, offload, thread count, and context length are supplied by the
-Session Plan (Phase 3); the Gateway does not decide policy.
+Session Plan; the Gateway does not decide policy.
 """
 
 from __future__ import annotations
@@ -59,7 +59,7 @@ class InferenceGateway:
         self._context_length = 0
         self._kv_bytes_per_token = 0
         self.last_stats: GenerationStats | None = None
-        # Phase 8 extension state.
+        # Optional extension state.
         self._speculative = None
         self._active_adapter: str | None = None
         self._loaded_args: dict | None = None
@@ -74,7 +74,7 @@ class InferenceGateway:
                            threads=threads, gpu_layers=gpu_layers)
         self._context_length = context_length
         self._threads = threads
-        # Remembered so an adapter swap can reload with identical settings (§21).
+        # Remembered so an adapter swap can reload with identical settings.
         self._loaded_args = {"model_path": str(model_path), "context_length": context_length,
                              "threads": threads, "gpu_layers": gpu_layers}
         self._meta = self._backend.metadata()
@@ -110,7 +110,7 @@ class InferenceGateway:
 
     # --------------------------------------------------------------- prefill
     def prefill(self, prefix_text: str) -> PrefixHandle:
-        """Build or reuse the KV state for a stable prefix (§18).
+        """Build or reuse the KV state for a stable prefix.
 
         On a cache hit the transformer is NOT re-run over the prefix — the saved
         KV state is restored (a memcpy). On a miss the prefix is evaluated once
@@ -126,7 +126,7 @@ class InferenceGateway:
             self._last_prefill_seconds = 0.0
             self._last_prefill_tokens = entry.n_tokens
             # A cache hit restores KV without re-tokenizing; keep the token list
-            # so a draft model can still be synced to the same prompt (§21).
+            # so a draft model can still be synced to the same prompt.
             self._last_prefix_tokens = self._backend.tokenize(
                 prefix_text, add_bos=True, special=True)
             return PrefixHandle(key=key, n_tokens=entry.n_tokens, cache_hit=True)
@@ -223,7 +223,7 @@ class InferenceGateway:
         # special token like "<|im_end|>" cannot leak into the answer.
         markers = tuple(stop) + ((tool_call_marker,) if tool_call_marker else ())
 
-        # Speculative decoding (§21) proposes several tokens per target pass; it
+        # Speculative decoding proposes several tokens per target pass; it
         # is used only when a draft model was attached AND measured beneficial.
         # The draft must start from the SAME prompt as the target, so we replay
         # prefix+suffix into it (the draft is small, so this is cheap).
@@ -309,9 +309,9 @@ class InferenceGateway:
     def cancel(self) -> None:
         self._cancel = True
 
-    # ------------------------------------------------- extensions (Phase 8)
+    # ----------------------------------------------- optional extensions
     def apply_adapter(self, adapter_path: str | None) -> None:
-        """Apply a task adapter (LoRA) — §21.
+        """Apply a task adapter (LoRA)
 
         llama.cpp binds a LoRA at model-load time, so switching adapters means a
         reload. That is why adapters are gated to higher classes: on a machine
@@ -340,7 +340,7 @@ class InferenceGateway:
         return self._active_adapter
 
     def enable_speculative(self, draft_backend, *, lookahead: int = 4) -> None:
-        """Attach a draft model for speculative decoding (§21).
+        """Attach a draft model for speculative decoding.
 
         Refuses a draft whose tokenizer/vocabulary differs from the target — a
         mismatch would make verification meaningless (and the output wrong).

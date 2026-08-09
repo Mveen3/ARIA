@@ -1,7 +1,6 @@
-"""Fractional memory math (Architecture §14).
+"""Fractional memory math.
 
-The heart of the "measured, not assumed" and "fractional allocation" principles
-(§4). Nothing here is a hard-coded byte budget: every absolute value is a
+The heart of the "measured, not assumed" and "fractional allocation" principles. Nothing here is a hard-coded byte budget: every absolute value is a
 configured fraction times a *detected* total, resolved once, here.
 
     Step 1  reserve = max(reserve_floor, reserve_pct · RAM_total)
@@ -66,5 +65,5 @@ def resolve_budget(
 
 
 def kv_budget_bytes(budget: MemoryBudget, kv_margin: float) -> int:
-    """The KV-cache budget with headroom: 0.22 · B · (1 − kv_margin) (§15)."""
+    """The KV-cache budget with headroom: 0.22 · B · (1 − kv_margin)."""
     return int(budget.kv_cache_bytes * (1.0 - kv_margin))

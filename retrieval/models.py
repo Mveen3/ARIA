@@ -1,9 +1,9 @@
-"""Retrieval data model (Architecture §23–§24).
+"""Retrieval data model.
 
 Plain, JSON-serializable data. A ``Chunk`` carries its text plus the source
-metadata that makes every retrieved result attributable (path, location, section)
-— the spec's output contract is "each chunk carrying text, source metadata, and
-scores" (§24). The ``IndexStamp`` is what the Compatibility Guard checks.
+metadata that makes every retrieved result attributable — path, location and
+section, alongside the scores. The ``IndexStamp`` is what the Compatibility Guard
+checks.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from typing import Any
 
 @dataclass(frozen=True)
 class SourceMetadata:
-    """Where a chunk came from — enough to cite it precisely (§23)."""
+    """Where a chunk came from — enough to cite it precisely."""
 
     path: str
     kind: str                 # "prose" | "code"
@@ -65,7 +65,7 @@ class ScoredChunk:
 
 @dataclass(frozen=True)
 class StageLatency:
-    """Per-stage latency breakdown for the observability layer (§24 output contract)."""
+    """Per-stage latency breakdown for the observability layer."""
 
     classify_ms: float = 0.0
     embed_query_ms: float = 0.0
@@ -78,7 +78,7 @@ class StageLatency:
 
 @dataclass(frozen=True)
 class RetrievalResult:
-    """The retrieve() output contract (§24)."""
+    """The retrieve() output contract."""
 
     query: str
     query_type: str           # "lexical" | "factoid" | "complex"
@@ -117,10 +117,10 @@ class RetrievalResult:
 
 @dataclass(frozen=True)
 class IndexStamp:
-    """Identity an index is built under — checked by the Compatibility Guard (§24).
+    """Identity an index is built under — checked by the Compatibility Guard.
 
-    "query embeddings are only ever compared against an index built by the same
-    embedding model and parameters" (§24). If any of these drift from the current
+    Query embeddings are only ever compared against an index built by the same
+    embedding model and parameters, so if any of these drift from the current
     Provisioning Plan, retrieval is blocked until a rebuild.
     """
 

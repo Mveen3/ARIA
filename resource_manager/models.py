@@ -1,9 +1,9 @@
-"""Plan data models (Architecture §13, §17).
+"""Plan data models.
 
 Two immutable plans, same structural-immutability discipline as earlier phases
 (frozen dataclasses + tuples). Both are JSON-serializable: the Provisioning Plan
 is persisted to disk with a version id; the Session Plan is the runtime contract
-downstream components consume and never re-derive (§17 runtime-plan contract).
+downstream components consume and never re-derive.
 """
 
 from __future__ import annotations
@@ -16,11 +16,11 @@ PLAN_SCHEMA_VERSION = "plan.v1"
 
 
 # --------------------------------------------------------------------------- #
-# Provisioning Plan (pinned) — §13                                            #
+# Provisioning Plan (pinned)                                            #
 # --------------------------------------------------------------------------- #
 @dataclass(frozen=True)
 class ProvisioningPlan:
-    """Pinned decisions that determine the meaning of on-disk artifacts (§13).
+    """Pinned decisions that determine the meaning of on-disk artifacts.
 
     Invariant: no Session Plan decision may alter any field here. Changing one
     requires an explicit re-provision (a new ``plan_version``) which rebuilds
@@ -53,11 +53,11 @@ class ProvisioningPlan:
 
 
 # --------------------------------------------------------------------------- #
-# Session Plan (floating) — §13, §15, §17                                     #
+# Session Plan (floating)                                     #
 # --------------------------------------------------------------------------- #
 @dataclass(frozen=True)
 class MemoryBudget:
-    """Resolved absolute budgets (§14). Fractions are echoed for explainability."""
+    """Resolved absolute budgets. Fractions are echoed for explainability."""
 
     ram_total_bytes: int
     ram_available_bytes: int
@@ -76,7 +76,7 @@ class GenerationChoice:
     tier: str
     params_b: float
     quantized_gib: float
-    model_file: str                    # resolved by the Model Registry in Phase 4
+    model_file: str                    # resolved by the Model Registry
     fits_generation_budget: bool
     est_decode_tok_s: float | None
     meets_decode_slo: bool
@@ -92,7 +92,7 @@ class ContextChoice:
     est_ttft_s: float | None
     ttft_budget_s: float | None
     meets_ttft_slo: bool
-    kv_metadata_estimated: bool        # True until Phase 4 provides real metadata
+    kv_metadata_estimated: bool        # True until the GGUF provides real metadata
     note: str = ""
 
 
@@ -152,7 +152,7 @@ class FeatureGates:
 
 @dataclass(frozen=True)
 class DegradationStep:
-    rung: int                          # 1..8 per §16
+    rung: int                          # 1..8
     name: str
     reason: str
 
@@ -162,7 +162,7 @@ class SessionPlan:
     schema_version: str
     generated_at: str
     provisioning_plan_version: str     # the pinned plan this session assumes
-    capability_class: str              # finalized (Phase 2)
+    capability_class: str              # finalized by calibration
 
     budget: MemoryBudget
     generation: GenerationChoice

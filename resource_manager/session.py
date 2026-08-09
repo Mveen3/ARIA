@@ -1,4 +1,4 @@
-"""Session resolution (Architecture §15).
+"""Session resolution.
 
 Resolves the floating, per-startup decisions: which generation tier to run, how
 long a context fits, how many threads to use, and where each component executes.
@@ -26,11 +26,11 @@ from .models import (
 )
 
 GIB = 1024 ** 3
-_MODEL_FILE_PLACEHOLDER = "pending: resolved by Model Registry (Phase 4)"
+_MODEL_FILE_PLACEHOLDER = "pending: resolved by the Model Registry"
 
 
 # --------------------------------------------------------------------------- #
-# Generation tier (§15)                                                       #
+# Generation tier                                                            #
 # --------------------------------------------------------------------------- #
 def select_generation(
     record: CalibrationRecord,
@@ -121,7 +121,7 @@ def select_generation(
 
 
 # --------------------------------------------------------------------------- #
-# Context length (§15)                                                        #
+# Context length                                                             #
 # --------------------------------------------------------------------------- #
 def select_context(
     tier: str,
@@ -211,7 +211,7 @@ def select_context(
         est_ttft_s=round(ttft(chosen), 2) if ttft(chosen) is not None else None,
         ttft_budget_s=ttft_budget,
         meets_ttft_slo=meets_ttft,
-        kv_metadata_estimated=True,     # representative arch until Phase 4
+        kv_metadata_estimated=True,     # representative arch until the model loads
         note=note,
     )
 
@@ -225,7 +225,7 @@ def _estimate_for(record: CalibrationRecord, tier: str) -> TierEstimate | None:
 
 
 # --------------------------------------------------------------------------- #
-# Threads (§15)                                                               #
+# Threads                                                                    #
 # --------------------------------------------------------------------------- #
 def resolve_threads(profile: CapabilityProfile, config: ResourceConfig) -> int:
     physical = profile.cpu.physical_cores or profile.cpu.logical_cores or 1

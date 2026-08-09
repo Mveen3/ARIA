@@ -1,7 +1,7 @@
 """Resource Manager — what to run, and how much of it.
 
-Converts ground truth — the Capability Profile (Phase 1) and Calibration Record
-(Phase 2) — plus policy configuration into two concrete plans:
+Converts ground truth — the Capability Profile and the Calibration
+Record — plus policy configuration into two concrete plans:
 
   * the **Provisioning Plan** (pinned, persisted, versioned): decisions that
     determine the meaning of on-disk artifacts (embedding model, chunking,
@@ -10,10 +10,10 @@ Converts ground truth — the Capability Profile (Phase 1) and Calibration Recor
     context length, thread count, device routing, iGPU offload, feature gates,
     and the resolved *absolute* per-component memory budgets.
 
-It also owns graceful degradation (§16), the runtime memory watchdog (§17), and
-the accelerator scheduler (§15). Every memory decision is a fraction of a
+It also owns graceful degradation, the runtime memory watchdog, and
+the accelerator scheduler. Every memory decision is a fraction of a
 detected total resolved into an absolute value here; downstream components
-consume resolved values and never re-derive them (§12).
+consume resolved values and never re-derive them.
 
 Public entry points:
 

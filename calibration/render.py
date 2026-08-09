@@ -24,7 +24,7 @@ def render_text(rec: CalibrationRecord) -> str:
     add = out.append
 
     add("=" * 70)
-    add(" ARIA — Host Calibration Record (Phase 2: Calibration Subsystem)")
+    add(" ARIA — Host Calibration Record")
     add("=" * 70)
     add(_line("Schema", rec.schema_version))
     add(_line("Generated (UTC)", rec.generated_at))
@@ -89,8 +89,8 @@ def render_text(rec: CalibrationRecord) -> str:
     add("")
 
     add("NOT YET CALIBRATABLE")
-    add(_line("Encoder throughput", "pending Phase 5 (Knowledge & Retrieval)"))
-    add(_line("Index-search latency", "pending Phase 5"))
+    add(_line("Encoder throughput", "pending retrieval calibration"))
+    add(_line("Index-search latency", "pending retrieval calibration"))
     add("")
 
     if rec.warnings:

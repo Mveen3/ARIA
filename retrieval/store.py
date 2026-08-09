@@ -1,4 +1,4 @@
-"""On-disk index store layout (Architecture §23).
+"""On-disk index store layout.
 
 One directory per corpus under the local, gitignored data home. Holds the dense
 vectors (memory-mapped), the BM25 index, the chunk metadata (aligned row-for-row

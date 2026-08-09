@@ -1,13 +1,12 @@
-"""Phase 3 smoke tests — Resource Manager plan contracts & invariants.
+"""Resource Manager smoke tests — plan contracts and invariants.
 
-Hardware-agnostic checks of the acceptance-relevant properties (Architecture
-§13–§17, §33):
+Hardware-agnostic checks of the plan contracts:
 
   * plans are immutable and JSON-serializable,
-  * the fractional memory math obeys §14 (reserve floor, B = min(...), split),
-  * the Session Plan never mutates the pinned Provisioning Plan (§13 invariant),
-  * the degradation ladder is driven by memory fit and reaches minimal / stop (§16),
-  * the memory watchdog escalates in the right order (§17),
+  * the fractional memory math obeys (reserve floor, B = min(...), split),
+  * the Session Plan never mutates the pinned Provisioning Plan,
+  * the degradation ladder is driven by memory fit and reaches minimal / stop,
+  * the memory watchdog escalates in the right order,
   * no core absolute memory constant leaks (budgets scale with detected RAM).
 
 The calibration used here skips the sustained-load probe (fast, no CPU pegging).
@@ -79,7 +78,7 @@ def test_fractional_math_obeys_spec():
 
 
 def test_budgets_scale_with_ram_no_absolute_constant():
-    """Doubling detected RAM should ~double the generation budget (fractional, §33.2)."""
+    """Doubling detected RAM should ~double the generation budget (it is fractional)."""
     config = default_config()
     small = resolve_budget(_PROFILE, config, available_bytes_override=4 * GIB)
     large = resolve_budget(_PROFILE, config, available_bytes_override=12 * GIB)
@@ -87,7 +86,7 @@ def test_budgets_scale_with_ram_no_absolute_constant():
 
 
 def test_session_does_not_mutate_provisioning():
-    """§13 invariant: the session's assumed provisioning version is stable and the
+    """Invariant: the session's assumed provisioning version is stable and the
     session carries no field that could rewrite pinned parameters."""
     plan = _plan()
     assert plan.provisioning_plan_version.startswith("prov-")
@@ -105,7 +104,7 @@ def test_degradation_drops_tier_under_pressure():
 
 
 def test_minimal_mode_stops_when_nothing_fits():
-    """§16: if even minimal mode can't fit, stop and report rather than swap."""
+    """: if even minimal mode can't fit, stop and report rather than swap."""
     try:
         _plan(available_gib=0.4)
     except CannotFitError:
@@ -132,7 +131,7 @@ def test_watchdog_escalates_in_order():
 
 
 def test_a_large_drop_with_memory_to_spare_is_not_an_event():
-    """Regression: this rule used to fire on ARIA's own startup allocation.
+    """This rule must not fire on ARIA's own startup allocation.
 
     The watchdog was baselined on free RAM *before* the model and index loaded,
     so loading them looked like a 3 GiB catastrophe and every turn a few messages

@@ -111,7 +111,7 @@ class Console:
         if self._color:
             self._write("\r\033[2K" + text)
         # On a non-tty we simply drop intermediate frames: rewriting is
-        # impossible and echoing every frame is exactly the noise we removed.
+        # impossible, and echoing every frame is exactly the noise this avoids.
 
     def _end_live(self, final: str | None = None) -> None:
         if not self._live:

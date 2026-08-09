@@ -1,4 +1,4 @@
-"""Resource Manager orchestrator (Architecture §12–§17, Build Order Phase 3).
+"""Resource Manager orchestrator.
 
 Composes the fractional memory math, session resolution, degradation ladder, and
 provisioning plan into the two concrete plans the rest of ARIA consumes. Like the
@@ -38,7 +38,7 @@ DRAFT_TIER = "XS"
 
 
 def _measured_gates(record: CalibrationRecord) -> dict[str, bool]:
-    """Phase-8 measured feature decisions for this host, or {} if never tuned.
+    """Measured feature decisions for this host, or {} if never tuned.
 
     Imported lazily: ``benchmark`` depends on the planner, so a module-level
     import here would be circular. An untuned host simply falls back to the
@@ -53,7 +53,7 @@ def _measured_gates(record: CalibrationRecord) -> dict[str, bool]:
 
 
 def _current_available_bytes(profile: CapabilityProfile) -> int:
-    """Read current available RAM (the Session Plan floats with real load, §14)."""
+    """Read current available RAM; the Session Plan floats with real load."""
     try:
         import psutil
 
@@ -70,7 +70,7 @@ def plan_provisioning(
     reprovision: bool = False,
     persist: bool = True,
 ) -> ProvisioningPlan:
-    """Resolve (and persist) the pinned Provisioning Plan (§13)."""
+    """Resolve (and persist) the pinned Provisioning Plan."""
     config = config or default_config()
     profile = profile or profile_host()
     record = record or calibrate_host(run_sustained_load=False, profile=profile)

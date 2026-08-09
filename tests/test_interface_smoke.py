@@ -1,8 +1,8 @@
-"""Phase 7 smoke tests — Interface Layer contracts & security invariants.
+"""Interface smoke tests — API contracts and security invariants.
 
 The security-critical checks run without a model (fast, CI-safe) against a fake
 session: the API must bind **loopback only** and must **reject unauthenticated
-requests** (§27, §29). The API contract (§27) — submit streaming/non-streaming,
+requests**. The API contract — submit streaming/non-streaming,
 cancel, status, re-provision — is exercised over a real HTTP server on 127.0.0.1
 with a stub session, so the routing/auth/streaming logic is covered without
 loading the 1.8 GB model.
@@ -26,7 +26,7 @@ import pytest
 from interface.api import LoopbackOnlyError, _ApiServer, _check_loopback, _Handler
 
 
-# ---------------------------------------------------- loopback-only (§27,§29)
+# ---------------------------------------------------- loopback-only
 @pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "::1"])
 def test_loopback_hosts_allowed(host):
     _check_loopback(host)          # must not raise
@@ -135,7 +135,7 @@ def test_token_via_query_string_works(api):
     assert status == 200 and body["capability_class"] == "C0"
 
 
-# ------------------------------------------------------ API contract (§27)
+# ------------------------------------------------------ API contract
 def test_status_reports_plan_and_class(api):
     base, token, _ = api
     status, body = _get(f"{base}/api/status", token)

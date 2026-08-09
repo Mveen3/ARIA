@@ -1,9 +1,8 @@
 """Tool Registry — what the assistant can do, and what it must ask about first.
 
-The tool set widened when the sandbox came out. Reads now cover the whole
-filesystem rather than one approved root, because "why is my laptop doing X" is
-usually answered by a file the user never thought to point at. Execution runs
-against the real system. The web is reachable.
+Reads cover the whole filesystem rather than one approved root, because "why is
+my laptop doing X" is usually answered by a file the user never thought to point
+at. Execution runs against the real system. The web is reachable.
 
 The compensating control is that **every action is reviewed before it runs**
 (:mod:`orchestration.safety`) and anything that changes the machine stops for the

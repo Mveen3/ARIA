@@ -1,8 +1,8 @@
-"""Platform detection (Architecture §10, Platform row).
+"""Platform detection (Platform row).
 
 Deliberately minimal and privacy-respecting: OS, OS release, CPU architecture,
 and Python version. No hostname, username, serial numbers, or any identifier
-that could fingerprint the user (§28, privacy model).
+that could fingerprint the user.
 """
 
 from __future__ import annotations

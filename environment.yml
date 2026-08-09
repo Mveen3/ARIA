@@ -1,11 +1,11 @@
-# ARIA — Conda environment specification.
+# ARIA — the only dependency manifest for this project.
 #
-#     conda env create -f environment.yml      # first time
-#     conda env update -f environment.yml      # after this file changes
+#     conda env create -f environment.yml
 #     conda activate aria
-#     pip install -e .                         # once, from the project root
+#     python cli.py setup      # once
+#     python cli.py run        # every day
 #
-# Then:  python cli.py setup
+# There is no install step: ARIA runs from this directory.
 name: aria
 
 channels:
@@ -14,53 +14,19 @@ channels:
 dependencies:
   - python=3.11
 
-  - psutil>=5.9        # portable CPU / RAM / disk / swap facts
+  - psutil>=5.9        # CPU / RAM / disk facts, and the memory watchdog
   - numpy>=1.23        # the dense index, and the memory-bandwidth probe
-  - pypdf>=4           # PDF text extraction
+  - pypdf>=4           # PDF text extraction during indexing
+  - pytest>=7          # the test suite in tests/
   - pip
-  - pytest>=7          # the test suite
-  - ruff>=0.5          # linting
 
-  # --- Inference backend ------------------------------------------------------
-  # llama.cpp runs both generation and the encoders (embedding, reranking), so
-  # this is the only heavyweight dependency — no torch, no second runtime.
+  # llama.cpp runs generation AND the encoders (embedding, reranking), so it is
+  # the only heavyweight dependency — no torch, no second runtime.
   #
-  # The line below installs the portable CPU wheel. It works everywhere and is
-  # the right default for a machine with no usable GPU. If you HAVE a GPU,
-  # install a GPU-enabled build instead: ARIA will detect it, prefer it, and
-  # measure how much it actually helps. On the development machine that is the
-  # difference between 12 and 61 tokens per second.
+  # This is the portable CPU wheel: it works everywhere, and it exposes no GPU.
+  # If this machine has one, install a Vulkan or CUDA build instead — see
+  # "Installing a GPU build" in README.md. Setup detects the mismatch and
+  # tells you. On a 6-core laptop with a discrete GPU it is 12 tok/s against 64.
   - pip:
       - --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
       - llama-cpp-python>=0.3
-
-  # --- GPU builds -------------------------------------------------------------
-  # Vulkan (vendor-neutral: NVIDIA, AMD, Intel — what this project was developed
-  # against). Everything needed comes from conda; no system packages:
-  #
-  #   conda create -n aria-vkbuild -c conda-forge python=3.11 pip cmake ninja \
-  #       shaderc spirv-headers spirv-tools vulkan-loader
-  #   # conda-forge's vulkan-headers is too old for current llama.cpp, so use
-  #   # the official Khronos headers matching your loader:
-  #   curl -sL https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.313.tar.gz | tar xz -C /tmp
-  #   VK=$CONDA_PREFIX_BASE/envs/aria-vkbuild; HDR=/tmp/Vulkan-Headers-1.4.313
-  #   mkdir -p /tmp/vkinc && ln -sf $VK/include/spirv /tmp/vkinc/spirv
-  #   CMAKE_BUILD_PARALLEL_LEVEL=3 FORCE_CMAKE=1 \
-  #   CMAKE_ARGS="-DGGML_VULKAN=ON -DVulkan_INCLUDE_DIR=$HDR/include \
-  #     -DVulkan_LIBRARY=$VK/lib/libvulkan.so -DCMAKE_PREFIX_PATH=$VK \
-  #     -DSPIRV-Headers_DIR=$VK/share/cmake/SPIRV-Headers -DCMAKE_CXX_FLAGS=-I/tmp/vkinc" \
-  #     $VK/bin/pip wheel llama-cpp-python==0.3.34 --no-binary llama-cpp-python -w /tmp/vkwheel --no-deps
-  #   pip install /tmp/vkwheel/*.whl --force-reinstall --no-deps
-  #
-  # Cap build parallelism (it is RAM-hungry). A wheel already built for THIS
-  # machine is cached at ~/.cache/aria/wheels/llama_cpp_python-*.whl and can be
-  # reinstalled without rebuilding:
-  #     pip install ~/.cache/aria/wheels/llama_cpp_python-*.whl --force-reinstall --no-deps
-  #
-  # CUDA (NVIDIA only, usually a little faster than Vulkan) has prebuilt wheels:
-  #     pip install llama-cpp-python \
-  #       --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu124 \
-  #       --force-reinstall --no-deps
-  #
-  # After changing the backend, re-run `python cli.py setup` so ARIA re-measures
-  # and re-selects the device.

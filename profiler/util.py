@@ -1,9 +1,9 @@
 """Small, dependency-free helpers shared by the detection modules.
 
 Detection touches files, sysfs and external tools that may be missing or
-permission-guarded. The Profiler must *never guess* and must *never crash*
-(Architecture §4, §10). These helpers make "try, and degrade to a clear
-unknown" the default rather than the exception.
+permission-guarded. The Profiler must never guess and must never crash, so these
+helpers make "try, and degrade to a clear unknown" the default rather than the
+exception.
 """
 
 from __future__ import annotations

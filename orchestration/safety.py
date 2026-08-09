@@ -1,12 +1,9 @@
-"""Safety review — the boundary that replaced the sandbox.
+"""Safety review — the only thing standing between the model and the machine.
 
-ARIA used to run every side effect inside bubblewrap: a tmpfs root, one writable
-directory, no network. That is a fine design for a code-execution toy and a
-useless one for an assistant whose entire job is to answer questions about *this*
-machine and fix things on it. The sandbox is gone. What stands in its place is
-this module, and because nothing else does, it is deliberately stricter than the
-sandbox ever was about *what* may happen, while being far more permissive about
-*where*.
+ARIA runs unconfined, because an assistant whose job is to answer questions about
+*this* machine and fix things on it cannot work from inside a tmpfs jail. Nothing
+restricts *where* it may look; this module is correspondingly strict about *what*
+may happen, and it is the sole gate — every action passes through it.
 
 Three verdicts, applied to every action before it runs:
 

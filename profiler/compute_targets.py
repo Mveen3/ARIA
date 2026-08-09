@@ -1,18 +1,17 @@
-"""Compute-target normalization (Architecture §11).
+"""Compute-target normalization.
 
-The Capability Profile carries "a normalized list of usable compute targets in
-measured-preference order" (§11). Two subtleties Phase 1 handles honestly:
+The Capability Profile carries a normalized list of usable compute targets in
+preference order. Two subtleties are handled honestly here:
 
-  1. *Usable* is governed by the backend inventory, not by silicon presence
-     (ISA rule + accelerator rule, §10). A CPU ISA path or an iGPU is only a
-     usable target if some installed backend can drive it. On a clean Phase-1
-     install (no backends yet) the usable list is legitimately empty, and we say
-     so loudly rather than inventing capability.
+  1. *Usable* is governed by the backend inventory, not by silicon presence. A
+     CPU ISA path or an iGPU is only a usable target if some installed backend
+     can drive it. With no backends installed the usable list is legitimately
+     empty, and we say so loudly rather than inventing capability.
 
-  2. *Preference order* is provisional here and finalized by measurement in
-     setup. The heuristic order is discrete GPU → integrated GPU → NPU → CPU:
-     a device with its own matrix throughput wins both phases when it can hold
-     the model, and the CPU is the fallback that always works.
+  2. *Preference order* is provisional here and finalized by measurement during
+     setup. The heuristic order is discrete GPU -> integrated GPU -> NPU -> CPU:
+     a device with its own matrix throughput wins both prefill and decode when it
+     can hold the model, and the CPU is the fallback that always works.
 """
 
 from __future__ import annotations
@@ -105,7 +104,7 @@ def build_compute_targets(
                 note=(
                     "Usable via installed NPU execution provider."
                     if npu_usable
-                    else "Present but unusable: no NPU execution provider installed (Phase 8)."
+                    else "Present but unusable: no NPU execution provider installed."
                 ),
             )
         )

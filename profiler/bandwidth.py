@@ -1,9 +1,9 @@
-"""Sustained memory-bandwidth micro-probe (Architecture §10, memory-bandwidth rule).
+"""Sustained memory-bandwidth micro-probe (memory-bandwidth rule).
 
 Why this exists: on integrated-memory laptops the decode phase of LLM inference
-is *bandwidth-bound*, not compute-bound (§15, decode routing). So the single
+is *bandwidth-bound*, not compute-bound. So the single
 most decision-relevant hardware number is how fast this host can stream memory —
-and the spec insists it be *measured directly*, never taken from a spec sheet.
+so it is *measured directly*, never taken from a spec sheet.
 
 How it is measured without heavy dependencies:
 
@@ -18,7 +18,7 @@ How it is measured without heavy dependencies:
 
 The probe is single-threaded and conservative: it will typically read *below*
 the platform's theoretical multi-channel peak. That is intentional and honest —
-the Calibration Subsystem (Phase 2) refines this with real inference workloads.
+the Calibration Subsystem refines this with real inference workloads.
 The number here is a floor/`proxy`, clearly labelled with a confidence level.
 """
 
@@ -183,6 +183,6 @@ def probe_bandwidth() -> BandwidthMeasurement:
         note=(
             f"Best of [{methods_ran}] over {size // MIB} MiB buffers, "
             "single-threaded. Sustained lower-bound proxy; Calibration "
-            "(Phase 2) refines it with real inference workloads."
+            "refines it with real inference workloads."
         ),
     )

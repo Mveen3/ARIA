@@ -1,4 +1,4 @@
-"""Provisioning Plan (Architecture §13) — pinned, persisted, versioned.
+"""Provisioning Plan — pinned, persisted, versioned.
 
 The Provisioning Plan fixes every decision that determines the meaning of
 on-disk artifacts (embedding model, chunking, tokenizer, index schema). Its
@@ -9,7 +9,7 @@ mere config change does NOT silently overwrite it — you must re-provision.
 
 The plan is persisted to a local, gitignored file, keyed by a content
 ``plan_version`` so an index can always be matched to the parameters that built
-it (the basis of the Phase 5 Index Compatibility Guard, §24).
+it (the basis of the Index Compatibility Guard).
 """
 
 from __future__ import annotations
@@ -124,6 +124,6 @@ def resolve_provisioning_plan(
         f"Config pinned parameters differ from the persisted Provisioning Plan "
         f"({existing.plan_version}). Keeping the pinned plan; run an explicit "
         f"re-provision (reprovision=True) to adopt the new parameters — this "
-        f"rebuilds affected indices (§13)."
+        f"rebuilds affected indices."
     )
     return existing, tuple(warnings)

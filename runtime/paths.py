@@ -1,10 +1,9 @@
 """Where ARIA keeps its data — resolved once, absolutely, for every module.
 
-Every store used to be a relative ``Path("data")/…``, which quietly assumed the
-process was launched from the project directory. That assumption is wrong for an
-assistant you invoke from anywhere on the machine: run it from ``~`` and it
-would create a second, empty ``~/data`` and report "not provisioned" for a model
-already sitting on disk.
+Paths are absolute, never relative to the working directory. An assistant is
+invoked from anywhere on the machine, and a relative ``data/`` would create a
+second, empty store next to wherever it was launched and then report "not
+provisioned" for a model already sitting on disk.
 
 The root is the project directory (the parent of this package) unless
 ``ARIA_HOME`` overrides it.

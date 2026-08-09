@@ -1,7 +1,7 @@
-"""Peak CPU compute-throughput probe (Architecture §10).
+"""Peak CPU compute-throughput probe.
 
 Prefill (prompt processing) is compute-bound, so time-to-first-token depends on
-raw FLOP throughput, not memory bandwidth (§15). We measure it with a dense
+raw FLOP throughput, not memory bandwidth. We measure it with a dense
 matrix multiply — the same GEMM shape that dominates transformer prefill — using
 numpy's BLAS backend, which is exactly the kind of optimized kernel a real
 inference backend would use.

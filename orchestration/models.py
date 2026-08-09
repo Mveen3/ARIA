@@ -1,4 +1,4 @@
-"""Orchestration data model (Architecture §25–§26)."""
+"""Orchestration data model."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from typing import Any
 
 @dataclass(frozen=True)
 class ToolSpec:
-    """A tool's contract: name, argument schema, capability scope, side effects (§26)."""
+    """A tool's contract: name, argument schema, capability scope, side effects."""
 
     name: str
     description: str

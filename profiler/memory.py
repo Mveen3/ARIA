@@ -1,8 +1,8 @@
-"""Memory detection (Architecture §10, Memory row).
+"""Memory detection (Memory row).
 
 Total RAM, available RAM at read time, page size, swap presence, and the
 measured sustained bandwidth (delegated to the micro-probe). ``available_bytes``
-is captured at read time because the Resource Manager (§14) uses it directly:
+is captured at read time because the Resource Manager uses it directly:
 ARIA budgets against ``min(RAM_available, RAM_total - reserve)`` so it stays a
 good citizen under real load.
 """

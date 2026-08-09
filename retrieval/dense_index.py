@@ -1,18 +1,16 @@
-"""Dense (vector) index (Architecture §23).
+"""Dense (vector) index.
 
-"Vector index over chunk embeddings, memory-mapped by default … Exact search for
-small corpora … Similarity is cosine via inner product on normalized vectors."
+Chunk embeddings stored as a single float32 matrix on disk and memory-mapped
+(``np.memmap``), so only the pages actually touched are paged in by the OS: a
+small resident cache is charged against the memory budget and the mapped bulk
+stays elastic OS page cache. Similarity is cosine, computed as an inner product
+on normalized vectors.
 
-Phase 5 ships the exact-search path: embeddings are stored as a single float32
-matrix on disk and memory-mapped (``np.memmap``), so only the pages actually
-touched are paged in by the OS — the spec's "only a small resident cache is
-charged against B; the mapped bulk is elastic OS page cache" (§14). An
-approximate (IVF-class) structure for large corpora is a later addition behind
-this same interface (§23); exact search is correct and fast for personal-scale
-corpora.
+Search is exact, which is correct and fast at personal scale. An approximate
+(IVF-class) structure for large corpora would sit behind this same interface.
 
 Deletions use tombstones (a boolean mask); compaction rewrites the matrix without
-tombstoned rows (§23 tombstone-and-compact).
+tombstoned rows.
 """
 
 from __future__ import annotations
@@ -57,7 +55,7 @@ class DenseIndex:
     def vectors(self) -> np.ndarray:
         """Materialize the vector matrix in memory.
 
-        The index is memory-mapped for search (§14); ingestion needs a real array
+        The index is memory-mapped for search; ingestion needs a real array
         to copy reused rows out of, so this is the one sanctioned place where the
         mapped bulk is read into RAM.
         """

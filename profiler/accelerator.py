@@ -27,7 +27,7 @@ import sys
 from dataclasses import dataclass, field
 
 # One device line of the Vulkan banner:
-#   ggml_vulkan: 1 = NVIDIA GeForce RTX 3050 Laptop GPU (NVIDIA) | uma: 0 | fp16: 1 | …
+#   ggml_vulkan: 1 = <Device Name> (<Vendor>) | uma: 0 | fp16: 1 | …
 _VK_LINE = re.compile(r"ggml_vulkan:\s*(\d+)\s*=\s*(.+?)\s*\|\s*uma:\s*(\d)")
 
 # Model/description fragments that mean "this GPU shares system RAM".
@@ -80,7 +80,7 @@ class Accelerator:
     backend: str                 # "Vulkan" | "CUDA" | "Metal" | "CPU" | …
     device_index: int            # index WITHIN that backend (what pinning uses)
     name: str                    # ggml device name, e.g. "Vulkan1"
-    description: str             # human name, e.g. "NVIDIA GeForce RTX 3050 Laptop GPU"
+    description: str             # human name as the backend reports it
     kind: str                    # "discrete" | "integrated" | "cpu"
     total_bytes: int
     free_bytes: int

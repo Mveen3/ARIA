@@ -1,8 +1,8 @@
-"""Sustained multi-threaded memory-bandwidth probe (Architecture §10).
+"""Sustained multi-threaded memory-bandwidth probe.
 
 The Profiler ships a *quick, single-threaded* bandwidth proxy. Calibration needs
 a fuller number: memory bandwidth on integrated-memory hosts is the hard ceiling
-on decode throughput (§15), and real inference saturates the controller with
+on decode throughput, and real inference saturates the controller with
 many threads, not one. So here we run several worker threads, each streaming a
 large buffer, and report the aggregate sustained bandwidth.
 

@@ -1,4 +1,4 @@
-"""Inference engine — wires a Session Plan (Phase 3) to the Gateway (Phase 4).
+"""Inference engine — wires a Session Plan to the Gateway.
 
 This is the thin integration layer that makes the whole stack run end to end:
 it resolves the model the Resource Manager selected *for this machine*, loads it
@@ -6,7 +6,7 @@ under the plan's context length / thread count / routing, and runs a chat turn
 using the stable-prefix / volatile-suffix split that enables Prefix-KV reuse.
 
 Prompt assembly here is deliberately minimal (a ChatML system/user split). The
-Orchestrator (Phase 6) owns the real prompt construction — tool schemas,
+Orchestrator owns the real prompt construction — tool schemas,
 retrieved context, task steering — but it will drive this exact Gateway.
 """
 
@@ -67,8 +67,8 @@ class InferenceEngine:
 
         The cache exists to avoid re-running the transformer over the stable
         prefix. That is a clear win when prefill is slow, which is the CPU case
-        it was designed for. On a GPU it is not, and measuring it on this
-        hardware (RTX 3050, 1139-token prefix, 8192 context) showed why:
+        it was designed for. On a GPU it is not. Measured on a 4 GiB discrete
+        card with a 1139-token prefix and an 8192-token context:
 
             restoring a cached prefix   523 ms
             recomputing it from scratch 486 ms
@@ -77,14 +77,13 @@ class InferenceEngine:
         So a cache *hit* was already slower than the work it avoided. The cost
         is worse than the latency, though. llama.cpp's save_state allocates a
         buffer for the whole context window — 302 MiB at 8192 tokens — copies it
-        twice more into Python bytes, and does that on every miss. Across ten
-        chat turns resident memory went 1.1 GiB → 6.2 GiB and never came back,
-        which on a 16 GiB laptop with a browser open is the segfault users were
-        hitting after a handful of messages. With the cache off the same ten
-        turns held flat at 2.2 GiB.
+        twice more into Python bytes, and does that on every miss: ten chat turns
+        take resident memory from 1.1 GiB to 6.2 GiB and never give it back,
+        which on a 16 GiB laptop is an out-of-memory abort after a handful of
+        messages. With the cache off the same ten turns hold flat at 2.2 GiB.
 
-        The saving is real on a CPU-bound machine, so this is a routing
-        decision, not a deletion.
+        The saving is real on a CPU-bound machine, so this is a routing decision
+        rather than a deletion.
         """
         if self._plan.routing.device_kind != "cpu":
             return 0

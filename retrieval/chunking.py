@@ -1,16 +1,15 @@
-"""Chunking (Architecture §23).
+"""Chunking — sentence windows for prose, structure for code.
 
-"Sentence-window chunking with small overlap for prose; structure-aware chunking
-(function/class units) for code. Parameters come from the Provisioning Plan and
-are immutable for the life of the index."
+Parameters come from the Provisioning Plan and are immutable for the life of the
+index.
 
-  * Prose → accumulate whole sentences up to a target size with a small overlap,
+  * Prose -> accumulate whole sentences up to a target size with a small overlap,
     tracking the current Markdown heading path as the chunk's ``section``.
-  * Code → split into function/class units. Python uses the ``ast`` module for
+  * Code -> split into function/class units. Python uses the ``ast`` module for
     exact boundaries; other languages fall back to a line-window so no language
     is unsupported.
 
-Chunk sizes are expressed in the pinned ``chunk_prose_tokens`` (§13). We size by
+Chunk sizes are expressed in the pinned ``chunk_prose_tokens``. We size by
 whitespace words scaled to tokens (~0.75 words/token), a stable, dependency-free
 proxy that is applied identically at index and query time.
 """

@@ -1,16 +1,10 @@
-"""NPU detection (Architecture §10, NPU row + accelerator rule).
+"""NPU detection.
 
-NPUs are the hardest accelerator to detect honestly: presence of silicon does
-not imply a usable path. The spec is explicit — report present/absent, vendor
-family, driver version, AND *whether an installed execution provider can
-actually target it* (§10). If nothing can target it, it is present-but-unusable
-and excluded from the compute-target list.
-
-On Linux, modern NPUs surface through the kernel ``accel`` subsystem
-(``/dev/accel/accelN`` and ``/sys/class/accel``). Intel's VPU (Meteor Lake and
-later) uses the ``intel_vpu`` driver; AMD's XDNA (Ryzen AI) uses ``amdxdna``.
-Absence of an accel node means no usable NPU path from user space, which is the
-correct answer for hosts where the driver is not loaded.
+NPUs are the hardest accelerator to detect honestly: presence of silicon does not
+imply a usable path. So this reports present/absent, vendor family and driver
+version, and — decisively — *whether an installed execution provider can actually
+target it*. If nothing can target it, it is present-but-unusable and excluded
+from the compute-target list.
 """
 
 from __future__ import annotations

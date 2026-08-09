@@ -1,13 +1,9 @@
 """Device selection — put the model on the fastest thing the machine has.
 
-The old routing had one accelerator concept, "the iGPU", and it was opt-in: the
-plan only offloaded layers if a benchmark had previously voted for it, and it
-pinned ``main_gpu=0`` on the assumption that index 0 is the integrated GPU. On a
-laptop with a discrete GPU that is wrong twice over — the discrete card is
-ignored by default, and the index it is pinned to means whatever llama.cpp's
-internal device filtering decided that day.
-
-This module replaces both assumptions:
+Two assumptions have to be avoided here. Treating offload as opt-in leaves a
+discrete card idle by default; and pinning ``main_gpu=0`` assumes index 0 is the
+device you meant, when the index means whatever llama.cpp's internal device
+filtering decided for this build. So:
 
   * **Preference order is discrete → integrated → CPU**, and it is the *default*,
     not something the user has to earn by running a tuner. A GPU that exists and
@@ -108,7 +104,7 @@ def layers_that_fit(
     path would use, so "fitting" there is a question for the memory budget, not
     for VRAM: partial offload buys nothing and only splits the graph. Discrete
     VRAM is a real, separate ceiling, so it gets real arithmetic — including the
-    encoders, which share the card and were previously not counted at all.
+    encoders, which share the card and must be counted against the same budget.
     """
     if n_layers <= 0:
         return ALL_LAYERS

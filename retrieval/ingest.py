@@ -1,4 +1,4 @@
-"""Ingestion Pipeline (Architecture §23).
+"""Ingestion Pipeline.
 
 Turns approved sources into versioned indices:
 
@@ -6,12 +6,12 @@ Turns approved sources into versioned indices:
     PINNED embedding model → write dense + sparse indices, each stamped with the
     Provisioning Plan's index schema version.
 
-Incremental maintenance (§23): file fingerprints track changes, so only changed
+Incremental maintenance: file fingerprints track changes, so only changed
 or new files are re-embedded — unchanged files reuse their existing vectors.
 Removed files' chunks are dropped. Embedding is the expensive step, so reusing
 vectors for unchanged files is the whole point.
 
-Everything stays local; nothing is uploaded (§22).
+Everything stays local; nothing is uploaded.
 """
 
 from __future__ import annotations

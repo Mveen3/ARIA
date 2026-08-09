@@ -37,7 +37,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    """Phase 2: start the assistant and open the chat interface."""
+    """Start the assistant and open the chat interface."""
     from interface.api import LoopbackOnlyError, serve
 
     console = Console(verbose=args.verbose)

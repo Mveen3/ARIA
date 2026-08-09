@@ -22,7 +22,7 @@ def render_provisioning(p: ProvisioningPlan) -> str:
     out: list[str] = []
     add = out.append
     add("=" * 70)
-    add(" ARIA — Provisioning Plan (Phase 3, PINNED)")
+    add(" ARIA — Provisioning Plan (PINNED)")
     add("=" * 70)
     add(_line("Schema", p.schema_version))
     add(_line("Plan version", p.plan_version))
@@ -44,7 +44,7 @@ def render_session(s: SessionPlan) -> str:
     b = s.budget
 
     add("=" * 70)
-    add(" ARIA — Session Plan (Phase 3, floating)")
+    add(" ARIA — Session Plan (floating)")
     add("=" * 70)
     add(_line("Schema", s.schema_version))
     add(_line("Generated (UTC)", s.generated_at))
@@ -53,7 +53,7 @@ def render_session(s: SessionPlan) -> str:
     add(_line("Degraded", "yes" if s.degraded else "no"))
     add("")
 
-    add("MEMORY BUDGET (fractions of B resolved to absolutes, §14)")
+    add("MEMORY BUDGET (fractions of B resolved to absolutes)")
     add(_line("RAM total / available", f"{_gib(b.ram_total_bytes)} / {_gib(b.ram_available_bytes)}"))
     add(_line("Reserve (OS + apps)", _gib(b.reserve_bytes)))
     add(_line("Assistant budget B", _gib(b.assistant_budget_bytes)))
@@ -79,7 +79,7 @@ def render_session(s: SessionPlan) -> str:
     add(_line("Est. prefill / TTFT", f"{c.est_prefill_tok_s} tok/s / {c.est_ttft_s} s "
              f"(budget {c.ttft_budget_s} s, met: {'yes' if c.meets_ttft_slo else 'no'})"))
     if c.kv_metadata_estimated:
-        add("  (KV footprint from representative architecture; real metadata in Phase 4)")
+        add("  (KV footprint from representative architecture until the model loads)")
     add("")
 
     r = s.routing
@@ -100,7 +100,7 @@ def render_session(s: SessionPlan) -> str:
     add("")
 
     if s.degradation_trace:
-        add("DEGRADATION LADDER (steps applied, §16)")
+        add("DEGRADATION LADDER (steps applied)")
         for step in s.degradation_trace:
             add(f"  {step.rung}. {step.name} — {step.reason}")
         add("")

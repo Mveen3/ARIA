@@ -1,9 +1,9 @@
-"""Per-class Service-Level Targets (Architecture §6).
+"""Per-class Service-Level Targets.
 
 These are the measurable targets the Resource Manager enforces per Capability
 Class. Calibration uses two of them: the decode-throughput floor (to decide the
 highest class an estimate satisfies) and the TTFT budget (to sanity-check
-prefill). They are defaults; the spec calls them configurable (§31).
+prefill). They are defaults, and configurable.
 """
 
 from __future__ import annotations
@@ -16,10 +16,10 @@ class ClassSLO:
     capability_class: str
     ttft_max_s: float                # time-to-first-token, interactive turn
     decode_min_tok_s: float          # sustained decode throughput floor
-    retrieval_max_s: float           # retrieval end-to-end (not calibratable until Phase 5)
+    retrieval_max_s: float           # retrieval end-to-end (calibrated separately)
 
 
-# Ordered low -> high (§6 table).
+# Ordered low -> high.
 SLOS: tuple[ClassSLO, ...] = (
     ClassSLO("C0", 6.0, 4.0, 1.5),
     ClassSLO("C1", 3.0, 8.0, 1.0),

@@ -1,4 +1,4 @@
-"""Model manifest (Architecture §20).
+"""Model manifest.
 
 The Model Registry's source of truth: for each model, its role, format, source,
 cryptographic hash, and license. The **tier → model** mapping is what makes ARIA
@@ -7,10 +7,10 @@ one entry per tier, and the Resource Manager decides *which* tier this particula
 machine runs. A weak laptop resolves XS; this host resolved M; a big desktop, XL.
 
 Family: Qwen2.5-Instruct (Apache-2.0, ungated), which happens to publish a model
-at every tier size, so the map is 1:1 with the §15 tier table. All entries are
+at every tier size, so the map is 1:1 with the tier table. All entries are
 Q4_K_M single-file GGUFs from the well-known `bartowski` quantizer. Every SHA-256
 here was pinned from Hugging Face's LFS metadata *before* any download, so the
-Registry can verify integrity against a known-good hash (§20 supply-chain
+Registry can verify integrity against a known-good hash (supply-chain
 integrity), not trust-on-first-use.
 """
 

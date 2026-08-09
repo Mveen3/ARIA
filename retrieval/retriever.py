@@ -1,11 +1,11 @@
-"""Retriever orchestrator (Architecture §24).
+"""Retriever orchestrator.
 
 The `retrieve` operation end to end: classify the query, run the chosen strategy
 (sparse / dense / hybrid), fuse with RRF, optionally rerank (class-gated), and
 return a small set of reranked, source-tagged chunks plus a per-stage latency
-breakdown — the §24 output contract.
+breakdown — the output contract.
 
-Before any query it runs the Index Compatibility Guard (§24): a query is only ever
+Before any query it runs the Index Compatibility Guard: a query is only ever
 answered against an index built by the same embedding model and parameters as the
 current Provisioning Plan.
 """
@@ -54,9 +54,9 @@ class Retriever:
         self._candidates = candidates
         self._final_k = final_k
         self._rrf_k = rrf_k
-        # Optional strategies (§24). They need the generation model to draft a
+        # Optional strategies. They need the generation model to draft a
         # hypothetical answer / decompose a question, so they are only live when a
-        # gateway is supplied AND the Phase-8 gate says they won here.
+        # gateway is supplied AND self-tuning measured them to win here.
         self._hyde = hyde_enabled and gateway is not None
         self._multi_hop = multi_hop_enabled and gateway is not None
         self._gateway = gateway
@@ -65,7 +65,7 @@ class Retriever:
         if stamp is None:
             raise guard.IndexIncompatibleError(
                 f"No index found at {store.dir}. Build one first (ingest).")
-        guard.check(stamp, plan)                 # §24 — block on mismatch
+        guard.check(stamp, plan)                 # — block on mismatch
 
         self._chunks = store.read_chunks()
         # Recorded at ingestion; compared against `stat` on the few chunks that
@@ -88,7 +88,7 @@ class Retriever:
         strategy = query_pipeline.strategy_for(qtype)
         classify_ms = _ms(t)
 
-        # --- optional strategies (§24), only when enabled AND measured to win ---
+        # --- optional strategies, only when enabled AND measured to win ---
         # `_allow_extensions` stops the recursion: sub-question retrievals run the
         # plain path.
         if _allow_extensions and self._multi_hop and qtype == "complex":
@@ -182,7 +182,7 @@ class Retriever:
 
     # ------------------------------------------------------------- multi-hop
     def _retrieve_multi_hop(self, query: str, k: int, t_start: float) -> RetrievalResult:
-        """Split a complex question, retrieve per sub-question, merge by RRF (§24)."""
+        """Split a complex question, retrieve per sub-question, merge by RRF."""
         from .extensions import decompose, merge_multihop
 
         try:

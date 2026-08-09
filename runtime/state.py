@@ -1,4 +1,4 @@
-"""Setup state — what Phase 1 decided, so Phase 2 never has to decide it again.
+"""Setup state — what setup decided, so a session never has to decide it again.
 
 Setup profiles the machine, measures it, picks a compute device and a model,
 indexes files and benchmarks the optional features. All of that is expensive and

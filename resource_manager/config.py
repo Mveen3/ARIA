@@ -14,19 +14,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 
-GB = 1000 ** 3          # reserve_floor is stated in GB in the spec
+GB = 1000 ** 3          # the reserve floor is expressed in GB, not GiB
 GIB = 1024 ** 3
 
 
 @dataclass(frozen=True)
 class BudgetSplit:
-    """Fractions of the assistant budget B per component (§14, defaults sum 1.00)."""
+    """Fractions of the assistant budget B per component; defaults sum to 1.00."""
 
     generation: float = 0.60          # model weights + runtime buffers (incl. iGPU offload)
     kv_cache: float = 0.22            # KV / context working set
     encoder: float = 0.10             # embedding + resident reranker
     retrieval_cache: float = 0.03     # hot vectors/postings (index bulk is mmap'd)
-    orchestrator: float = 0.05        # orchestrator + sandbox working set
+    orchestrator: float = 0.05        # orchestrator working set
 
     def total(self) -> float:
         return (self.generation + self.kv_cache + self.encoder
@@ -35,7 +35,7 @@ class BudgetSplit:
 
 @dataclass(frozen=True)
 class ChunkingParams:
-    """Pinned chunking parameters (§13). Immutable for the life of an index."""
+    """Pinned chunking parameters. Immutable for the life of an index."""
 
     prose_chunk_tokens: int = 512
     prose_overlap_tokens: int = 64
@@ -45,12 +45,12 @@ class ChunkingParams:
 
 @dataclass(frozen=True)
 class ResourceConfig:
-    # --- Session policy (floating) — §14, §15, §31 --------------------------
-    reserve_floor_bytes: int = 4 * GB          # 4 GB (spec states GB, not GiB)
+    # --- Session policy (floating) --------------------------
+    reserve_floor_bytes: int = 4 * GB          # 4 GB, decimal not binary
     reserve_pct: float = 0.25
     budget_split: BudgetSplit = field(default_factory=BudgetSplit)
 
-    safety_factor: float = 1.25                # tier fit margin (§15)
+    safety_factor: float = 1.25                # tier fit margin
     allowed_context_lengths: tuple[int, ...] = (4096, 8192, 16384, 32768)
     # The smallest window ARIA can actually work in. Its own prompt — tool
     # schemas for a dozen tools, host facts, retrieved excerpts, live system
@@ -60,11 +60,11 @@ class ResourceConfig:
     # then a decode error, then a segfault. A window the assistant cannot fill
     # is not a smaller assistant, it is a broken one.
     min_working_context: int = 4096
-    kv_margin: float = 0.10                    # KV budget headroom (§15)
+    kv_margin: float = 0.10                    # KV budget headroom
     kv_element_bytes: int = 2                  # fp16 KV cache element (representative)
-    thread_pct: float = 0.75                   # §15 thread allocation
+    thread_pct: float = 0.75                   # thread allocation
 
-    # --- Provisioning policy (pinned) — §13, §31 ----------------------------
+    # --- Provisioning policy (pinned) ----------------------------
     embedding_model_id: str = "bge-small-en-v1.5"
     embedding_model_version: str = "1.5"
     reranker_family: str = "bge-reranker-v2-m3"
@@ -72,7 +72,7 @@ class ResourceConfig:
     chunking: ChunkingParams = field(default_factory=ChunkingParams)
     index_schema_version: str = "index.v1"
 
-    # --- Reranker (§13) ------------------------------------------------------
+    # --- Reranker ------------------------------------------------------
     reranker_model_id: str = "bge-reranker-v2-m3"
 
     # --- Capability switches -------------------------------------------------

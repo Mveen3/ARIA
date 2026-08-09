@@ -1,9 +1,9 @@
-"""Phase 8 smoke tests — optional extensions and the self-tuning gate.
+"""Optional-extension smoke tests — the extensions and the self-tuning gate.
 
 Model-free by design: the extensions are exercised through their pure functions
 and a fake gateway, so the suite stays fast and CI-safe. What matters here is the
-*governance* rule from the spec — an extension is enabled only when it clears its
-Capability-Class gate AND won a measurement on this host (§21, §32).
+*governance* rule — an extension is enabled only when it clears its
+Capability-Class gate AND won a measurement on this host.
 
 Run:  python -m pytest tests/ -q
 """
@@ -28,7 +28,7 @@ from resource_manager.config import default_config
 from resource_manager.features import FeatureInputs, resolve_features
 
 
-# ------------------------------------------- tokenizer identity check (§21)
+# ------------------------------------------- tokenizer identity check
 def _meta(**over) -> ModelMetadata:
     base = dict(name="m", architecture="qwen2", n_layers=36, n_heads=16, n_kv_heads=2,
                 head_dim=128, embedding_length=2048, context_ceiling=32768,
@@ -195,7 +195,7 @@ def test_tuning_report_roundtrip_and_decisions():
 
 
 
-# ------------------------------- regressions found in the final audit --------
+# ----------------------------------------------------------- regressions ----
 def test_speculative_state_is_per_instance():
     """A mutable class attribute would leak history between decoders."""
     a = SpeculativeDecoder(_FakeBackend([1]), _FakeBackend([1]))

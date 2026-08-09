@@ -1,4 +1,4 @@
-"""Prefix-KV Cache (Architecture §18).
+"""Prefix-KV Cache.
 
 The prompt is structured as a stable prefix (system instructions, tool schema,
 retrieved-context block) followed by a volatile suffix (the conversation turn).
@@ -12,7 +12,7 @@ on the next turn with the *same* prefix we restore the snapshot (a memcpy) rathe
 than re-running the transformer over hundreds of tokens.
 
 Capacity is bounded by a byte budget (the Session Plan's KV budget); eviction is
-LRU and is coordinated with the Memory Watchdog (§17), which may call
+LRU and is coordinated with the Memory Watchdog, which may call
 :meth:`evict_all` under pressure.
 """
 
@@ -69,7 +69,7 @@ class PrefixKVCache:
         self._bytes += approx_bytes
 
     def evict_all(self) -> None:
-        """Called by the Memory Watchdog under pressure (§17 escalation)."""
+        """Called by the Memory Watchdog under pressure."""
         self._entries.clear()
         self._bytes = 0
 

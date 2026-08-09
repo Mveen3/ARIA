@@ -1,5 +1,4 @@
-"""Interactive terminal front-end (Architecture §27, "CLI — for scripted and
-terminal use").
+"""Interactive terminal front-end.
 
 A multi-turn chat REPL over the shared AriaSession: conversation state persists
 across turns, Ctrl-C cancels the in-flight turn rather than killing the process,

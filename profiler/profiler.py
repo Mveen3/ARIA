@@ -1,14 +1,14 @@
-"""Profiler orchestrator (Architecture §10–§11, Build Order Phase 1).
+"""Profiler orchestrator.
 
 Runs every detection module, applies the two honesty rules that depend on the
 *combination* of hardware presence and installed backends, and assembles the
 single immutable Capability Profile.
 
-The "usable upgrade" performed here is the crux of the ISA rule and accelerator
-rule (§10): the detection modules report what is physically *present* and leave
-``usable=False``; this orchestrator is the one place that knows the backend
-inventory, so it is the one place that promotes a present feature to usable.
-Keeping that decision in a single location is what makes "never guess" auditable.
+The usable-upgrade performed here is the crux of both rules: the detection
+modules report what is physically *present* and leave ``usable=False``; this
+orchestrator is the one place that knows the backend inventory, so it is the one
+place that promotes a present feature to usable. Keeping that decision in a
+single location is what makes "never guess" auditable.
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ def _upgrade_isa_usability(cpu, cpu_backend_installed: bool):
 def _upgrade_gpu_usability(gpu: GPUInfo, gpu_backends: tuple[str, ...]) -> GPUInfo:
     """Promote a present GPU to usable iff an installed backend can drive it.
 
-    Discrete cards used to be skipped here and left permanently unusable, which
+    A discrete card must not be skipped here and left permanently unusable, which
     is how the fastest device in the machine ended up excluded from planning.
     Both kinds go through the same check now.
     """
@@ -76,9 +76,9 @@ def _collect_warnings(profile_parts, *, bandwidth_probe_run: bool = True) -> tup
 
     if not any(b.installed for b in backends):
         warnings.append(
-            "No inference backend installed. This is expected at Phase 1: ISA "
+            "No inference backend installed. ISA "
             "features and accelerators are reported present-but-unusable until "
-            "the mandatory GGUF backend lands in Phase 4."
+            "install a llama.cpp build to make the GPU usable."
         )
     if not usable_targets:
         warnings.append(
@@ -88,7 +88,7 @@ def _collect_warnings(profile_parts, *, bandwidth_probe_run: bool = True) -> tup
     if class_label == "below-minimum":
         warnings.append(
             "Host is below ARIA's C0 minimum. The full system would refuse to "
-            "start here (§5); the Profiler still reports the facts."
+            "start here; the Profiler still reports the facts."
         )
     if not memory.bandwidth.measured:
         # Distinguish "you asked us not to" from "we tried and failed" — the
@@ -135,7 +135,7 @@ def profile_host(
     cpu_backend_installed = backends_mod.any_cpu_backend_installed(backends)
     gpu_backends = backends_mod.gpu_capable_backends(backends)
     # An NPU execution provider would come from OpenVINO's NPU plugin or an ORT
-    # NPU EP. Detecting the specific plugin is a Phase 8 concern; Phase 1 has no
+    # NPU EP. Detecting the specific plugin is out of scope here; the Profiler has no
     # NPU backend, so this is conservatively False.
     npu_ep_available = False
 

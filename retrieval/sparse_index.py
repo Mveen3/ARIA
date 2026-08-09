@@ -1,10 +1,9 @@
-"""Sparse (BM25) index (Architecture §23).
+"""Sparse (BM25) index.
 
-"BM25 over tokenized chunks, with tokenization that preserves technical terms,
-identifiers, hyphenated tokens, and code symbols intact." A hand-rolled BM25
-(Okapi) over the code-aware tokenizer keeps this dependency-free and gives us the
-tokenization control the spec asks for. Deletions use the same tombstone strategy
-as the dense index (§23).
+A hand-rolled Okapi BM25 over the code-aware tokenizer: dependency-free, and it
+keeps full control of tokenization so technical terms, identifiers, hyphenated
+tokens and code symbols survive intact. Deletions use the same tombstone strategy
+as the dense index.
 
 The postings and document stats are persisted as JSON; the index is small
 relative to the vectors and loads fully into memory.

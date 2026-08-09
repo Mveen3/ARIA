@@ -1,5 +1,4 @@
-"""Calibration cache (Architecture §10: "cached in the local profile; subsequent
-startups reuse the cache unless the profile changes materially").
+"""Calibration cache — reuse measurements until the hardware changes.
 
 The record is persisted to the local data directory (gitignored, never synced),
 keyed by a **profile fingerprint** — a hash over the host's material hardware
@@ -8,8 +7,7 @@ size, ISA, GPU), the fingerprint changes and the stale cache is ignored, forcing
 re-calibration. Transient facts (available RAM at read time) are deliberately
 excluded from the fingerprint so ordinary load fluctuations don't invalidate it.
 
-Nothing here ever touches the network (§10: "Calibration never transmits
-anything").
+Nothing here ever touches the network; calibration never transmits anything.
 """
 
 from __future__ import annotations
@@ -20,7 +18,7 @@ from pathlib import Path
 
 from profiler.models import CapabilityProfile
 
-# Local, gitignored data home. Kept relative to the repo root for Phase 2; later
+# Local, gitignored data home. Kept relative to the repo root; later
 # phases centralize this in the Configuration Service.
 from runtime import paths as _paths
 

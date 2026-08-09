@@ -1,12 +1,11 @@
-"""Phase 2 smoke tests — verify the Calibration Record contract & invariants.
+"""Calibration smoke tests — the Calibration Record contract and invariants.
 
-Hardware-agnostic checks of the acceptance-relevant properties (Architecture
-§11, §33), so they pass on CI and on the target laptop alike:
+Hardware-agnostic checks, so they pass on CI and on the target laptop alike:
 
   * the record is immutable (frozen dataclasses) and JSON round-trips,
   * classification is deterministic and a function of (profile, calibration),
   * calibration never *upgrades* the class beyond the hardware envelope,
-  * per-tier throughput is honestly flagged as estimated (not measured) in Phase 2,
+  * per-tier throughput is honestly flagged as estimated rather than measured,
   * the fingerprint cache round-trips a record faithfully.
 
 The bandwidth/compute probes DO run (they are quick, ~1s); the sustained-load

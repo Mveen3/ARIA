@@ -1,4 +1,4 @@
-"""Benchmark data model (Architecture §32).
+"""Benchmark data model.
 
 A decision record per extension: what the baseline was, what the extension
 achieved, the delta, and the verdict — plus *why*. The verdict is what the
@@ -26,7 +26,7 @@ class ExtensionResult:
     delta_pct: float | None         # positive = the extension helped
     enabled: bool                   # the decision
     reason: str
-    class_gate: str = ""            # min Capability Class the spec/config requires
+    class_gate: str = ""            # min Capability Class the config requires
     class_gate_met: bool = True
     measured: bool = True
     note: str = ""

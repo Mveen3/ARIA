@@ -1,21 +1,18 @@
-"""Provisional Capability Class (C0–C3) from the hardware envelope.
+"""Provisional Capability Class (C0-C3) from the hardware envelope.
 
 The class is the coarse label the rest of the system uses to size its ambitions.
-It is *provisional* here: Calibration finalizes it against measured throughput,
+It is *provisional* here: calibration finalizes it against measured throughput,
 because speed is measured, never assumed.
 
-**Why this was rewritten.** The original envelope was a table of physical-core
-and RAM minimums, and nothing else. On a 6-core laptop with 16 GiB of RAM and a
-discrete RTX 3050 it returned C0 — the floor — because C1 demanded 8 cores. Every
-optional feature is gated on the class, so a machine that decodes at 52 tok/s on
-its GPU was treated like the weakest supported device and ran with everything
-switched off. Core count was standing in for "how fast can this thing generate
-tokens", and on any machine with a GPU that proxy is simply wrong.
+The envelope scores **compute units** — physical cores plus a credit for a usable
+GPU, sized by what that GPU can actually hold. Core count alone is a poor proxy
+for how fast a machine generates tokens: a 6-core laptop with a 4 GiB discrete
+GPU decodes at 64 tok/s, and scoring it on cores alone would put it at the floor
+with every optional feature switched off.
 
-The envelope now scores **compute units**: physical cores plus a credit for a
-usable GPU, sized by what that GPU can actually hold. RAM stays a hard axis of
-its own, because it is what bounds model size and how many components can be
-resident at once — no amount of GPU makes 8 GiB of RAM into 32.
+RAM stays a hard axis of its own, because it is what bounds model size and how
+many components can be resident at once — no amount of GPU makes 8 GiB of RAM
+into 32.
 """
 
 from __future__ import annotations

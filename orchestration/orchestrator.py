@@ -1,10 +1,10 @@
-"""Orchestrator — the bounded reason–act loop (Architecture §25).
+"""Orchestrator — the bounded reason-act loop.
 
-"An asynchronous, bounded reason–act loop: the model reasons, optionally calls a
-tool, observes the result, and repeats until it emits a final answer or hits the
-per-turn step limit." It assembles the stable-prefix/volatile-suffix prompt that
-enables Prefix-KV reuse (§18), injects tool results, dispatches tools, and parses
-the streamed output for the tool-call vs final-answer boundary.
+The model reasons, optionally calls a tool, observes the result, and repeats
+until it emits a final answer or hits the per-turn step limit. This module
+assembles the stable-prefix/volatile-suffix prompt that enables Prefix-KV reuse,
+injects tool results, dispatches tools, and parses the streamed output for the
+tool-call vs final-answer boundary.
 
 Tool-calling uses the Hermes/Qwen convention the model is trained on: a
 ``<tool_call>{"name": ..., "arguments": {...}}</tool_call>`` block. We stop
@@ -316,7 +316,7 @@ class Orchestrator:
 
     # --------------------------------------------------------------- run
     def cancel(self) -> None:
-        """Request cancellation of the in-flight turn (§27 cancel operation)."""
+        """Request cancellation of the in-flight turn."""
         self._cancelled = True
         self._gw.cancel()
 
@@ -331,7 +331,7 @@ class Orchestrator:
         {'type': 'grounding'|'token'|'tool_call'|'observation'|'final'|'limit', ...}.
 
         ``history`` is prior (user, assistant) turns — the Orchestrator manages
-        conversation state (§25) and places it in the volatile suffix so the
+        conversation state and places it in the volatile suffix so the
         stable prefix (and its cached KV) stays untouched.
         """
         # Clear any prior turn's result immediately. Without this, a turn that
@@ -340,9 +340,9 @@ class Orchestrator:
         # would silently report it as the answer to this query.
         self._last_result = None
         self._cancelled = False
-        # §9 step 3-4: decide whether external knowledge is needed, retrieve it,
+        # step 3-4: decide whether external knowledge is needed, retrieve it,
         # and place it in the STABLE PREFIX (system + tool schema + context) so it
-        # is reused across every step of this turn via the Prefix-KV cache (§18).
+        # is reused across every step of this turn via the Prefix-KV cache.
         context_block, sources = self._ground_query(query)
         if sources:
             yield {"type": "grounding", "sources": sources, "count": len(sources)}
@@ -491,11 +491,11 @@ class Orchestrator:
 
     # ------------------------------------------------------------- grounding
     def _ground_query(self, query: str) -> tuple[str, list[str]]:
-        """Retrieve context for the query up front (§9 step 3-4).
+        """Retrieve context for the query up front.
 
         Returns (context_block, source_paths). A small model will often *not*
         choose to call `retrieve` on its own, so the Orchestrator makes that
-        decision — which is exactly what §9 specifies — and injects the chunks
+        decision — which is exactly what specifies — and injects the chunks
         into the stable prefix. The `retrieve` tool remains available for the
         model to dig further.
         """
@@ -538,7 +538,7 @@ class Orchestrator:
     def _fit_to_context(self, prefix: str, suffix: str) -> tuple[str, str, str]:
         """Shrink the prompt until it fits the window, reporting what was cut.
 
-        Nothing else guaranteed this. The prompt is assembled from parts sized
+        Nothing else bounds it: the prompt is assembled from parts sized
         independently — tool schemas, host facts, retrieved excerpts, live system
         state, conversation history, tool observations — and the window is chosen
         by the Resource Manager from memory. When the two disagree llama.cpp does
@@ -677,7 +677,7 @@ class Orchestrator:
                       history: list[tuple[str, str]] | None = None) -> str:
         """Volatile suffix: prior turns, this turn's query, then the in-turn
         tool exchanges. Everything here changes per step, which is exactly why it
-        is kept OUT of the cached stable prefix (§18)."""
+        is kept OUT of the cached stable prefix."""
         parts: list[str] = []
         for user, assistant in (history or []):
             parts.append(f"<|im_start|>user\n{user}<|im_end|>\n")

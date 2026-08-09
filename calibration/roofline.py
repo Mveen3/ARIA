@@ -1,29 +1,29 @@
-"""Roofline throughput estimator (Architecture §15 rationale).
+"""Roofline throughput estimator.
 
-Phase 2 has no inference backend, so it cannot *run* a model. Instead it turns
-the measured host limits into first-order throughput estimates using the same
-physics the spec's routing rules rest on:
+Calibration runs before a model is loaded, so it cannot *run* one. Instead it
+turns the measured host limits into first-order throughput estimates from the
+same physics the routing rules rest on:
 
   * **Decode is memory-bound.** Generating one token requires streaming the whole
     (quantized) weight set through the memory controller once. So:
 
-        decode_tok/s  ≈  efficiency · sustained_bandwidth_bytes/s / weight_bytes
+        decode_tok/s  ~  efficiency * sustained_bandwidth_bytes/s / weight_bytes
 
-    This is the classic memory roofline and is why the spec routes decode to the
-    CPU and treats bandwidth as first-class (§15).
+    This is the classic memory roofline, and it is why bandwidth is treated as a
+    first-class input to routing.
 
-  * **Prefill is compute-bound.** Processing one prompt token costs ≈ 2·params
+  * **Prefill is compute-bound.** Processing one prompt token costs ~ 2*params
     FLOPs (one forward pass). So:
 
-        prefill_tok/s  ≈  efficiency · peak_FLOP/s / (2 · params)
+        prefill_tok/s  ~  efficiency * peak_FLOP/s / (2 * params)
 
-    and TTFT for a context of ``ctx`` tokens ≈ ctx / prefill_tok/s.
+    and TTFT for a context of ``ctx`` tokens ~ ctx / prefill_tok/s.
 
 The efficiency factors account for the gap between a synthetic memcpy/GEMM and a
 real quantized-inference kernel (dequant overhead, attention, cache effects).
 They are deliberately conservative and configurable. Every number produced here
-is an **estimate** (``measured=False``); Phase 4 replaces it with a real
-measurement behind the same ``TierEstimate`` contract.
+is an **estimate** (``measured=False``), replaced by a real measurement behind
+the same ``TierEstimate`` contract once the model is loaded.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ GIB = 1024 ** 3
 # Conservative fraction of the synthetic ceiling a real kernel achieves.
 # NOTE these are rough by nature; prefill especially, because a real quantized
 # int8/int4 kernel (with AVX-512 VNNI) and iGPU offload beat a float32 BLAS GEMM.
-# The prefill/TTFT figures here are therefore a *CPU-only worst case*; Phase 4
+# The prefill/TTFT figures here are therefore a *CPU-only worst case*; measurement
 # replaces them with real measurements.
 DEFAULT_DECODE_EFFICIENCY = 0.70    # of sustained memcpy bandwidth
 DEFAULT_PREFILL_EFFICIENCY = 0.50   # of peak BLAS GEMM throughput (CPU-only worst case)

@@ -1,13 +1,12 @@
-"""Real-backend re-calibration (Architecture §10 "on demand", §33 self-adapting).
+"""Re-calibration against the loaded model.
 
-Phase 2 could only *estimate* decode/prefill from a roofline because no backend
-existed. Now one does — so we measure the real thing and fold it back into the
-Calibration Record. This closes the self-optimizing loop the architecture is
-built around: measured throughput on *this* machine replaces the estimate, and
-the next Session Plan is resolved from measured numbers.
+Calibration can only *estimate* decode and prefill from a roofline, because it
+runs before any model exists. Once one is loaded we measure the real thing and
+fold it back into the Calibration Record, so the next Session Plan is resolved
+from measured numbers rather than physics.
 
-We measure the *loaded tier only* (the one the Resource Manager selected for this
-host); that tier's estimate is replaced with `measured=True` values and the
+We measure the *loaded tier only* — the one the Resource Manager selected for
+this host. That tier's estimate is replaced with ``measured=True`` values and the
 record is re-cached. Other tiers keep their roofline estimates until they too are
 run.
 """

@@ -7,11 +7,9 @@ chunk mentions the words" from "this chunk answers the question". It is also far
 more expensive, which is why it only ever sees the few dozen candidates fusion
 already shortlisted, never the whole index.
 
-This used to be a stub: the class existed, the gate existed, and ``_model`` was
-always ``None``, so a plan reporting ``reranking: on`` reordered nothing. It now
-loads the pinned cross-encoder through llama.cpp's rank pooling — the same
-runtime as everything else, no second framework — and falls back to the fusion
-order if anything about that fails. A reranker that cannot load is a quality
+The pinned cross-encoder is loaded through llama.cpp's rank pooling — the same
+runtime as everything else, no second framework — and anything that fails about
+that falls back to the fusion order. A reranker that cannot load is a quality
 regression, not an outage.
 """
 

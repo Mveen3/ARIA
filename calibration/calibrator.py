@@ -1,4 +1,4 @@
-"""Calibration orchestrator (Architecture §10–§11, Build Order Phase 2).
+"""Calibration orchestrator.
 
 Runs the measured host probes, derives roofline throughput estimates, finalizes
 the Capability Class, assembles the immutable Calibration Record, and caches it.
@@ -29,8 +29,8 @@ from .sustained_load import probe_sustained_load
 
 GIB = 1024 ** 3
 
-# Resource-Manager policy echoes (§14, §15) used ONLY to decide tier fit for
-# classification. The authoritative budgeting lives in Phase 3.
+# Resource-Manager policy echoes used ONLY to decide tier fit for
+# classification. The authoritative budgeting lives in the Resource Manager.
 _RESERVE_FLOOR_GIB = 4.0
 _RESERVE_PCT = 0.25
 _GENERATION_FRACTION = 0.60
@@ -93,9 +93,9 @@ def _collect_warnings(profile, bandwidth, compute, sustained, tier_estimates) ->
     warnings: list[str] = []
     warnings.append(
         "Per-tier decode/prefill figures are ROOFLINE ESTIMATES, not measured: "
-        "no inference backend exists until Phase 4. They are derived from the "
+        "no model is loaded during calibration. They are derived from the "
         "measured host limits and will be replaced by real measurements on "
-        "re-calibration after Phase 4."
+        "re-calibration once the model is loaded."
     )
     if not bandwidth.measured:
         warnings.append("Memory bandwidth could not be measured; decode estimates unavailable.")
@@ -114,11 +114,11 @@ def _collect_warnings(profile, bandwidth, compute, sustained, tier_estimates) ->
     if any(t.fits_generation_budget and (t.est_decode_tok_s or 0) < 4 for t in tier_estimates):
         warnings.append(
             "The largest fitting tier(s) may fall below the C0 decode floor (≥4 tok/s); "
-            "the Resource Manager (Phase 3) would select a smaller tier."
+            "the Resource Manager would select a smaller tier."
         )
     warnings.append(
         "Encoder and index-search latency are not yet calibratable (Knowledge & "
-        "Retrieval arrives in Phase 5); those fields are recorded as pending."
+        "Retrieval is calibrated separately); those fields are recorded as pending."
     )
     return tuple(warnings)
 
@@ -134,7 +134,7 @@ def calibrate_host(
     """Calibrate the host and return an immutable Calibration Record.
 
     Args:
-        profile: a Capability Profile (Phase 1). Detected fresh if omitted.
+        profile: a Capability Profile. Detected fresh if omitted.
         sustained_duration_s: seconds for the sustained-load probe (longer =
             more likely to reach thermal steady state).
         run_sustained_load: run the all-core sustained probe (default True).

@@ -12,8 +12,8 @@ Two cheap mechanisms close that gap, both built on the same recorded state:
 where re-hashing every file would not be:
 
 * **at startup** — the walk visits every candidate file, and only those whose
-  stat differs are read and re-embedded. On the development machine that is the
-  difference between a 3.1 s re-scan and a 0.8 s one.
+  stat differs are read and re-embedded. On a 5 500-file home directory that is
+  the difference between a 3.1 s re-scan and a 0.8 s one.
 * **per query** — the handful of chunks about to be shown to the model are
   checked against disk, so an excerpt from a file edited five minutes ago is
   never presented as the file's current contents.

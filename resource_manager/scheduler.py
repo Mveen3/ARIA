@@ -1,10 +1,9 @@
-"""Accelerator Scheduler (Architecture §15).
+"""Accelerator Scheduler.
 
-"A single arbiter serializes or time-slices concurrent access to any shared
-compute target so that, for example, encoder work and generation decode do not
-thrash the same iGPU simultaneously. Components request target time through the
-scheduler; the scheduler enforces the routing decisions of the Session Plan and
-prevents unbounded contention."
+A single arbiter serializes access to any shared compute target, so that encoder
+work and generation decode do not thrash the same iGPU at once. Components
+request target time through it, and it enforces the Session Plan's routing
+decisions rather than making its own.
 
 Integrated accelerators share one memory bus, so running two heavy jobs on the
 same target at once is counter-productive. This scheduler gives each *shared*
@@ -12,9 +11,9 @@ compute target a mutex: components acquire the target before using it and releas
 it after. The CPU is treated as non-exclusive (the OS scheduler already
 multiplexes it); the iGPU/NPU are exclusive shared targets.
 
-Phase-3 status: only the CPU target is usable today (no backend), so there is
-little to arbitrate yet — but the arbiter and its contract are in place, ready for
-the components (Phase 4+) that will request iGPU/NPU time through it.
+In practice there is little to arbitrate on a single-user machine, where
+generation and encoder work are already serialized by the session; the arbiter
+exists so that adding a concurrent consumer does not require rethinking it.
 """
 
 from __future__ import annotations

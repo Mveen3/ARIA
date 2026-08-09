@@ -1,13 +1,12 @@
-"""Draft-model speculative decoding (Architecture §21 — Phase 8).
+"""Draft-model speculative decoding.
 
-"A draft model proposes tokens the main model verifies in one pass; the draft
-must share the target's tokenizer/vocabulary (verified via metadata). Enabled
-only if both models fit the generation budget and Calibration shows a net
-token-rate gain."
+A small draft model proposes tokens that the main model verifies in one pass. The
+draft must share the target's tokenizer and vocabulary (checked against
+metadata), and both must fit the generation budget.
 
-**Why it can be faster.** Decode is memory-bandwidth-bound (§15): each token
-streams the whole weight set. A small draft model (tier XS, 0.4 GiB) streams ~6×
-less memory than the target (tier M, 2.4 GiB), so it produces candidate tokens
+**Why it can be faster.** Decode is memory-bandwidth-bound: each token streams
+the whole weight set. A small draft model (tier XS, 0.4 GiB) streams ~6x less
+memory than the target (tier M, 2.4 GiB), so it produces candidate tokens
 cheaply. The target then verifies `k` drafted tokens in **one** forward pass —
 costing roughly one target-token's worth of weight streaming for up to `k`
 accepted tokens. Every accepted token is output the target would have produced
@@ -16,13 +15,13 @@ anyway, so quality is unchanged.
 **Why it might not be.** Verification needs the target's logits at every drafted
 position, which requires `logits_all=True`. That makes each target pass more
 expensive, and a low acceptance rate wastes both models' work. Whether the trade
-pays off is a property of *this host and this model pair* — which is exactly why
-the spec demands a measured net gain before enabling it (§21). The benchmark in
-`benchmark/` makes that call.
+pays off is a property of *this host and this model pair*, which is why it stays
+off until a measured net gain says otherwise. The benchmark in `benchmark/` makes
+that call.
 
 **Correctness.** This implementation only accepts a drafted token when it matches
 the target's own greedy choice at that position, and always appends one token
-sampled from the target. That is the standard "greedy verification" variant: the
+sampled from the target. That is the standard greedy-verification variant: the
 emitted sequence is exactly what the target alone would have produced greedily,
 so speculation can change speed but never output.
 """
@@ -36,7 +35,7 @@ from .models import ModelMetadata
 
 
 class TokenizerMismatchError(RuntimeError):
-    """Raised when draft and target do not share a tokenizer/vocabulary (§21)."""
+    """Raised when draft and target do not share a tokenizer/vocabulary."""
 
 
 @dataclass(frozen=True)
@@ -51,7 +50,7 @@ class SpeculativeStats:
 
 
 def verify_tokenizer_compatibility(target: ModelMetadata, draft: ModelMetadata) -> None:
-    """Enforce the §21 metadata check before any speculation is attempted."""
+    """Enforce the metadata check before any speculation is attempted."""
     problems = []
     if target.vocab_size != draft.vocab_size:
         problems.append(f"vocab size {draft.vocab_size} != target {target.vocab_size}")
@@ -63,7 +62,7 @@ def verify_tokenizer_compatibility(target: ModelMetadata, draft: ModelMetadata) 
     if problems:
         raise TokenizerMismatchError(
             "Draft model is not vocabulary-compatible with the target; speculative "
-            "decoding refused (§21): " + "; ".join(problems))
+            "decoding refused: " + "; ".join(problems))
 
 
 class SpeculativeDecoder:

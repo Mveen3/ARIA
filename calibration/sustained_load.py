@@ -1,10 +1,9 @@
-"""Sustained-load probe — the centerpiece of Phase 2 (Architecture §10, §6).
+"""Sustained-load probe — the centerpiece of calibration.
 
 Peak throughput is a lie on a thin-and-light laptop: the first few seconds run at
-boost clocks, then the chip heats up and throttles. The spec is explicit that
-reported throughput must reflect *sustained* performance "after thermal steady
-state" (§6), and that the Calibration Record carries a *sustained-vs-peak ratio*
-(§11). This probe produces exactly that.
+boost clocks, then the chip heats up and throttles. Reported throughput has to
+reflect *sustained* performance at thermal steady state, and the Calibration
+Record carries a sustained-vs-peak ratio. This probe produces exactly that.
 
 Method: run a heavy, all-core BLAS matmul in a tight loop for a configurable
 duration. Every iteration we record instantaneous GFLOP/s plus the hottest
@@ -17,9 +16,9 @@ extract:
   * **throttling_observed** — whether throughput decayed while temperature rose
     or frequency dropped.
 
-The default duration is deliberately short; a longer run (``--duration 60``)
-reaches steady state more convincingly on a laptop. The probe pegs all cores, so
-it is opt-in and clearly announced by the CLI.
+The default duration is deliberately short; a longer run reaches steady state
+more convincingly on a laptop. The probe pegs all cores, so it is announced
+clearly before it starts.
 """
 
 from __future__ import annotations

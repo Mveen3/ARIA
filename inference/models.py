@@ -1,7 +1,7 @@
-"""Inference data model (Architecture §18–§19).
+"""Inference data model.
 
 Plain, immutable-ish data passed across the Gateway boundary: real model
-metadata (read from the GGUF, replacing Phase 3's representative estimates),
+metadata (read from the GGUF, replacing planning's representative estimates),
 streamed generation chunks with boundary signals, and per-turn stats used by the
 real-backend re-calibration.
 """
@@ -16,10 +16,10 @@ from typing import Any
 
 @dataclass(frozen=True)
 class ModelMetadata:
-    """Real model metadata read from the GGUF header (§19 model_metadata()).
+    """Real model metadata read from the GGUF header.
 
     These are the *actual* values (layers, KV heads, head dim, context ceiling,
-    tokenizer identity) that Phase 3 could only estimate from a representative
+    tokenizer identity) that planning could only estimate from a representative
     architecture. Feeding them back makes KV-cache budgeting exact.
     """
 
@@ -41,7 +41,7 @@ class ModelMetadata:
 
 
 class BoundaryType(str, Enum):
-    """Structured stream boundaries (§18) the Orchestrator (Phase 6) dispatches on."""
+    """Structured stream boundaries the Orchestrator dispatches on."""
 
     TOKEN = "token"                 # an ordinary generated token
     FINAL_ANSWER = "final_answer"   # generation reached a stop / EOS: turn complete
@@ -52,7 +52,7 @@ class BoundaryType(str, Enum):
 
 @dataclass(frozen=True)
 class GenerationChunk:
-    """One item in the token stream: a token or a boundary signal (§18)."""
+    """One item in the token stream: a token or a boundary signal."""
 
     type: BoundaryType
     text: str = ""
@@ -80,7 +80,7 @@ class GenerationStats:
 
 @dataclass(frozen=True)
 class PrefixHandle:
-    """A reference to a cached (or freshly built) stable-prefix KV state (§18)."""
+    """A reference to a cached (or freshly built) stable-prefix KV state."""
 
     key: str                        # content hash of the prefix text
     n_tokens: int

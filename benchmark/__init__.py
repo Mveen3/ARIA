@@ -1,15 +1,13 @@
 """Benchmarking & self-tuning — measure each optional feature, keep the winners.
 
-Phase 8 adds the *optional* extensions — speculative decoding, task adapters,
-HyDE, multi-hop retrieval, and additional backends — with one rule from the spec
-governing all of them:
+Speculative decoding, task adapters, HyDE, multi-hop retrieval and GPU offload
+are all optional, and all governed by one rule: an extension is enabled only
+when it is gated in by the Capability Class *and* measured to help on this
+machine.
 
-    "each gated by Capability Class and measured benefit" (§32)
-    "Enabled only if ... Calibration shows a net token-rate gain" (§21)
-
-This package is the "measured benefit" half. It runs each extension against a
-baseline **on this host**, records the delta, and writes a decision. Nothing is
-enabled because it sounds good; it is enabled because it was faster here.
+This package is the measurement half. It runs each extension against a baseline
+**on this host**, records the delta, and writes a decision. Nothing is enabled
+because it sounds good; it is enabled because it was faster here.
 
     from benchmark import run_tuning
     report = run_tuning()      # -> TuningReport (measured, persisted)

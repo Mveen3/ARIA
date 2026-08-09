@@ -1,15 +1,15 @@
-"""Optional retrieval extensions (Architecture §24, §32 — Phase 8).
+"""Optional retrieval extensions.
 
-"Optional extensions (disabled by default, gated by class and explicit
-enablement): HyDE (LLM drafts a hypothetical answer whose embedding bridges
-vocabulary gaps) and multi-hop decomposition (split a multi-part question,
-retrieve per sub-question, merge). Both cost additional inference passes and are
-enabled only on higher classes where the latency budget allows."
+HyDE drafts a hypothetical answer whose embedding bridges vocabulary gaps between
+the question and the documents. Multi-hop decomposition splits a multi-part
+question, retrieves per sub-question, and merges the results. Both cost extra
+inference passes, so both stay off until the Capability Class allows them and a
+measurement says they help.
 
-Both are implemented behind the **Query Pipeline contract** (§32 extension
-points): they transform the query (or the query list) before retrieval and merge
-results after. Neither changes the Retriever's interface, so they can be switched
-on and off purely by configuration.
+Each is implemented behind the **Query Pipeline contract**: they transform the
+query (or the query list) before retrieval and merge results after. Neither
+changes the Retriever's interface, so they can be switched on and off purely by
+configuration.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ _HYDE_PROMPT = (
 def hyde_expand(query: str, gateway, *, max_tokens: int = 96) -> str:
     """Draft a hypothetical answer for `query` and return it.
 
-    The point (§24): a user's question and the document that answers it often
+    The point: a user's question and the document that answers it often
     share little vocabulary. A *hypothetical answer* looks like the target
     document, so its embedding lands nearer the right chunks. We retrieve with
     "query + hypothetical answer" so the original intent is preserved too.
@@ -65,7 +65,7 @@ _MAX_SUBQUESTIONS = 3
 
 
 def decompose(query: str, gateway, *, max_tokens: int = 96) -> list[str]:
-    """Split a multi-part question into sub-questions (§24 multi-hop)."""
+    """Split a multi-part question into sub-questions."""
     from inference.models import BoundaryType
 
     handle = gateway.prefill(_DECOMPOSE_PROMPT.split("<|im_start|>user")[0])
@@ -84,7 +84,7 @@ def merge_multihop(results: list[RetrievalResult], *, k: int, rrf_k: int = 60,
                    ) -> tuple[ScoredChunk, ...]:
     """Merge per-sub-question results with RRF, de-duplicating by chunk id.
 
-    Rank-based fusion again (§24) — the sub-question result lists are not score-
+    Rank-based fusion again — the sub-question result lists are not score-
     comparable, but their *ranks* are.
     """
     by_id: dict[str, ScoredChunk] = {}

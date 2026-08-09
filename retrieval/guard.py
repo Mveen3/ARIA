@@ -1,14 +1,13 @@
-"""Index Compatibility Guard (Architecture §24).
+"""Index Compatibility Guard.
 
-"At startup and before any query, verify that each index's stamped schema version
-and embedding-model identity match the current Provisioning Plan. On mismatch,
-block retrieval and require re-provisioning/rebuild. This is a correctness
-invariant: query embeddings are only ever compared against an index built by the
-same embedding model and parameters."
+Before any query, each index's stamped schema version and embedding-model
+identity are checked against the current Provisioning Plan. On mismatch,
+retrieval is blocked until the index is rebuilt.
 
-A dense vector produced by embedding model A is meaningless against an index built
-with model B — the similarity numbers would be silently wrong. The Guard turns
-that silent-corruption risk into a loud, explicit block.
+This is a correctness invariant, not a convenience: a dense vector produced by
+embedding model A is meaningless against an index built with model B, and the
+similarity numbers would be silently wrong. The Guard turns that
+silent-corruption risk into a loud, explicit block.
 """
 
 from __future__ import annotations
@@ -23,7 +22,7 @@ class IndexIncompatibleError(RuntimeError):
 
 
 def make_stamp(plan: ProvisioningPlan, *, embedding_dim: int, created_at: str) -> IndexStamp:
-    """Stamp to write alongside a freshly built index (§23)."""
+    """Stamp to write alongside a freshly built index."""
     return IndexStamp(
         schema_version=plan.index_schema_version,
         embedding_model_id=plan.embedding_model_id,
@@ -55,5 +54,5 @@ def check(stamp: IndexStamp, plan: ProvisioningPlan) -> None:
     if mismatches:
         raise IndexIncompatibleError(
             "Index is incompatible with the current Provisioning Plan and cannot be "
-            "queried (§24). Rebuild the index (re-ingest). Mismatches: "
+            "queried. Rebuild the index (re-ingest). Mismatches: "
             + "; ".join(mismatches))

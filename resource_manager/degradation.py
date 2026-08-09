@@ -1,7 +1,7 @@
-"""Graceful degradation ladder (Architecture §16).
+"""Graceful degradation ladder.
 
-"When a plan does not fit … the Resource Manager steps down in this fixed order
-and re-plans rather than failing." The eight rungs are fixed:
+When a plan does not fit, the Resource Manager steps down in this fixed order and
+re-plans rather than failing. The eight rungs are:
 
     1. Reduce context length by one step.
     2. Disable optional retrieval extensions (HyDE, multi-hop).
@@ -13,10 +13,10 @@ and re-plans rather than failing." The eight rungs are fixed:
     8. Minimal mode: smallest model, minimum context, exact-search retrieval,
        code-execution disabled.
 
-The ladder is driven by the **hard memory-fit constraint** — the "degrade, never
-crash" mandate. A missed latency target is recorded as ``degraded=True`` with a
-reason but does not walk the ladder: stripping a working plan down over an
-estimate would be wrong. The memory constraint is not an estimate, so it does.
+The ladder is driven by the **hard memory-fit constraint**: degrade, never crash.
+A missed latency target is recorded as ``degraded=True`` with a reason but does
+not walk the ladder — stripping a working plan down over an estimate would be
+wrong. The memory constraint is not an estimate, so it does.
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ def _next_lower_tier(current: str, order: list[str]) -> str | None:
 
 
 class CannotFitError(RuntimeError):
-    """Raised when even minimal mode cannot fit — ARIA must stop and report (§16)."""
+    """Raised when even minimal mode cannot fit — ARIA must stop and report."""
 
 
 def apply_ladder(
@@ -156,7 +156,7 @@ def apply_ladder(
     if _hard_fits(generation, context):
         return generation, context, feats, tuple(steps)
 
-    # Even minimal mode does not fit → stop and report (§16: never swap to disk).
+    # Even minimal mode does not fit → stop and report (: never swap to disk).
     raise CannotFitError(
         "Minimal mode still does not fit the memory budget on this host: "
         f"smallest tier '{generation.tier}' needs "

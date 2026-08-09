@@ -1,8 +1,8 @@
-"""Disk detection (Architecture §10, Disk row).
+"""Disk detection (Disk row).
 
 Reports free space on the volume that will hold models and indices, the storage
 class (SSD vs HDD), and memory-map viability. ``mmap_viable`` matters because the
-retrieval design memory-maps index bulk by default (§14, §23) — the Resource
+retrieval design memory-maps index bulk by default — the Resource
 Manager charges only a small resident cache against RAM and lets the OS page
 cache manage the rest. That elasticity assumes a real disk-backed, mmap-friendly
 filesystem, which is what this flag verifies.

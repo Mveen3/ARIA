@@ -1,11 +1,9 @@
-"""Reciprocal Rank Fusion (Architecture §24).
+"""Reciprocal Rank Fusion.
 
-"Dense and sparse candidate lists are merged by Reciprocal Rank Fusion, a
-rank-based combiner requiring no score calibration between retrievers." This is
-why we don't have to reconcile cosine similarities against BM25 scores — RRF uses
-only the *rank* of each item in each list:
+Dense and sparse candidate lists are merged by rank, not by score, which is why
+cosine similarities never have to be reconciled against BM25 scores:
 
-    score(d) = Σ_lists  1 / (k + rank_list(d))
+    score(d) = sum over lists of  1 / (k + rank_list(d))
 """
 
 from __future__ import annotations

@@ -1,14 +1,13 @@
-"""Installed-backend and execution-provider detection (Architecture §8, §19).
+"""Installed-backend and execution-provider detection.
 
 This module answers one question: *which inference/encoder engines are actually
 installed on this host, and what compute targets can they drive?* The answer is
-the linchpin of honest reporting — the ISA rule and accelerator rule (§10) both
-say a capability is only "usable" if some installed backend can exploit it.
+the linchpin of honest reporting — a capability counts as usable only if some
+installed backend can exploit it.
 
-Phase 1 ships no backends of its own; the mandatory GGUF backend and optional
-plugins land in Phase 4+. So on a clean Phase-1 install this correctly reports
-"no backends installed", and the profile downstream shows ISA features and the
-iGPU as present-but-unusable rather than pretending they are ready.
+Detection is by import, never by loading: a backend that is not installed makes
+the profile report ISA features and the iGPU as present-but-unusable rather than
+pretending they are ready.
 """
 
 from __future__ import annotations
@@ -16,14 +15,14 @@ from __future__ import annotations
 from .models import BackendInfo
 from .util import module_installed
 
-# The backend catalogue mirrors the Backend Abstraction table (§19). Each entry
+# The backend catalogue mirrors the Backend Abstraction table. Each entry
 # maps a role to a Python module we can detect without importing heavy state.
 _CATALOGUE = [
     {
         "name": "llama.cpp (portable GGUF backend)",
         "module": "llama_cpp",
         "role": "generation",
-        "note": "Mandatory backend (§19). CPU SIMD + optional iGPU (Vulkan/SYCL).",
+        "note": "Mandatory backend. CPU SIMD + optional iGPU (Vulkan/SYCL).",
     },
     {
         "name": "OpenVINO (Intel-oriented IR backend)",

@@ -1,4 +1,4 @@
-"""Memory Watchdog and re-planning (Architecture §17).
+"""Memory Watchdog and re-planning.
 
 A runtime watchdog supervises live memory pressure *throughout* a session, not
 only at load time. Its authority escalates in a fixed order:
@@ -10,12 +10,10 @@ only at load time. Its authority escalates in a fixed order:
 
 Re-planning also occurs on explicit user request, on a large change in available
 memory, and on a load-time OOM signal from a backend. Re-planning reuses the same
-fractional policy and **never touches the Provisioning Plan** (§17).
+fractional policy and **never touches the Provisioning Plan**.
 
-Phase-3 status: the escalation *policy* is implemented and unit-testable here by
-feeding it memory readings. The live wiring (a background sampler during a real
-generation turn) is added when the Orchestrator and a real backend exist
-(Phases 4/6); this class is what they will call.
+The policy lives here and is exercised directly by feeding it memory readings;
+the session samples available memory before each turn and calls in.
 """
 
 from __future__ import annotations
@@ -45,7 +43,7 @@ class WatchdogDecision:
 class WatchdogThresholds:
     """Fractions of the assistant budget B at which each escalation fires.
 
-    Expressed as fractions (policy, not absolute bytes) per §4/§31. As available
+    Expressed as fractions (policy, not absolute bytes)/ As available
     RAM drops toward and below these marks, the watchdog escalates.
     """
 

@@ -235,7 +235,7 @@ class AriaSession:
             elif decision.action == WatchdogAction.REPLAN:
                 # Re-planning is a correction, not a failure. Reclaim what we can,
                 # re-baseline against the new steady state, and answer the
-                # question — refusing the turn here is what made the assistant
+                # question. Refusing the turn here instead makes the assistant
                 # unusable after a handful of messages.
                 cache = self.engine.gateway.prefix_cache
                 if cache:
@@ -560,7 +560,7 @@ def _available_bytes() -> int:
 
 
 def _os_pretty_name() -> str:
-    """The distribution's own name for itself, e.g. 'Ubuntu 24.04.1 LTS'."""
+    """The distribution's own name for itself, from /etc/os-release."""
     try:
         for line in Path("/etc/os-release").read_text(encoding="utf-8").splitlines():
             if line.startswith("PRETTY_NAME="):

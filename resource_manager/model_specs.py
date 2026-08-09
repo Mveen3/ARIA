@@ -1,16 +1,16 @@
 """Representative per-tier model architecture (for KV-cache math).
 
-Context-length selection needs the KV footprint, which depends on model metadata:
-"layer count, key/value head count, head dimension, cache element size, context
-length" (§15). The *real* metadata comes from the GGUF header once the Inference
-Gateway exists (Phase 4, ``model_metadata()`` in §19). Until then, Phase 3 uses
-these **representative** architectures — typical values for well-known
-open-weights models at each tier — so the KV math is concrete and testable.
+Context-length selection needs the KV footprint, which depends on the model's
+layer count, key/value head count, head dimension, cache element size and context
+length. The *real* numbers come from the GGUF header once the Inference Gateway
+loads it (``model_metadata()``). Planning happens first, so it uses these
+**representative** architectures — typical values for well-known open-weights
+models at each tier — to keep the KV math concrete and testable.
 
-They are estimates, flagged as such wherever a plan reports KV footprint. Phase 4
-replaces them with the loaded model's actual metadata behind the same math.
+They are estimates, flagged as such wherever a plan reports KV footprint, and the
+loaded model's actual metadata replaces them behind the same math.
 
-KV footprint per token = 2 (K and V) · n_layers · n_kv_heads · head_dim · elem.
+KV footprint per token = 2 (K and V) * n_layers * n_kv_heads * head_dim * elem.
 Grouped-query attention (small n_kv_heads) is assumed where modern models use it.
 """
 
@@ -28,7 +28,7 @@ class ModelArch:
     reference: str           # the real model this is modeled on (documentation only)
 
 
-# Representative decoder-only transformer configs per §15 tier.
+# Representative decoder-only transformer configs tier.
 _ARCH_BY_TIER: dict[str, ModelArch] = {
     "XS": ModelArch("XS", n_layers=24, n_kv_heads=2, head_dim=64, reference="Qwen2.5-0.5B-like"),
     "S": ModelArch("S", n_layers=28, n_kv_heads=2, head_dim=128, reference="Qwen2.5-1.5B-like"),
@@ -50,5 +50,5 @@ def kv_bytes_per_token(arch: ModelArch | None, element_bytes: int) -> int:
 
 
 def kv_footprint_bytes(arch: ModelArch, context_length: int, element_bytes: int) -> int:
-    """Total KV-cache footprint for a full context window (§15 KV_footprint)."""
+    """Total KV-cache footprint for a full context window ( KV_footprint)."""
     return kv_bytes_per_token(arch, element_bytes) * context_length
