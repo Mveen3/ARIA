@@ -11,283 +11,506 @@
   waiting turn.
 -->
 <html lang="en">
+
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ARIA</title>
-<style>
-  :root{
-    --bg:#0e1013; --raise:#191d24; --line:#252b35; --text:#e7eaf0; --dim:#8b94a6;
-    --faint:#5f6878; --accent:#7aa2f7; --ok:#9ece6a; --warn:#e0af68; --err:#f7768e;
-  }
-  @media (prefers-color-scheme: light){
-    :root{ --bg:#fbfbfc; --raise:#f1f3f7; --line:#e3e6ec; --text:#151922; --dim:#5c6675;
-           --faint:#98a1b0; --accent:#3763d1; --ok:#2f9e44; --warn:#a26b00; --err:#c92a3f; }
-  }
-  *{box-sizing:border-box}
-  body{margin:0;background:var(--bg);color:var(--text);
-       font:15.5px/1.65 ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
-       display:flex;flex-direction:column;height:100vh}
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ARIA</title>
+  <style>
+    :root {
+      --bg: #0e1013;
+      --raise: #191d24;
+      --line: #252b35;
+      --text: #e7eaf0;
+      --dim: #8b94a6;
+      --faint: #5f6878;
+      --accent: #7aa2f7;
+      --ok: #9ece6a;
+      --warn: #e0af68;
+      --err: #f7768e;
+    }
 
-  header{display:flex;align-items:baseline;gap:.7rem;padding:.75rem 1.25rem;
-         border-bottom:1px solid var(--line)}
-  header b{font-size:.9rem;letter-spacing:.12em;font-weight:600}
-  header .what{flex:1}
-  header button{font:inherit;font-size:.78rem;background:none;color:var(--dim);
-                border:0;padding:.2rem .1rem;cursor:pointer}
-  header button:hover{color:var(--text)}
-
-  #log{flex:1;overflow-y:auto;padding:1.75rem 1.25rem 2.5rem;
-       display:flex;flex-direction:column;gap:1.6rem}
-  .msg{max-width:46rem;width:100%;margin:0 auto}
-
-  /* You: a quiet right-aligned bubble. ARIA: plain prose, no container. */
-  .msg.you{display:flex;justify-content:flex-end}
-  .msg.you .body{background:var(--raise);border-radius:14px;padding:.55rem .9rem;
-                 max-width:80%;white-space:pre-wrap;overflow-wrap:anywhere}
-  .msg.aria .body{overflow-wrap:anywhere}
-  .msg.aria .body:empty::after{content:"▋";color:var(--faint);
-                               animation:blink 1.1s steps(2) infinite}
-  @keyframes blink{50%{opacity:0}}
-
-  .body p{margin:0 0 .7rem}
-  .body p:last-child{margin-bottom:0}
-  .body code{background:var(--raise);border-radius:5px;padding:.08rem .32rem;
-             font:.88em/1.4 ui-monospace,SFMono-Regular,Menlo,monospace}
-  .body pre{background:var(--raise);border-radius:10px;padding:.7rem .85rem;margin:0 0 .7rem;
-            overflow-x:auto;font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace}
-  .body pre code{background:none;padding:0;font-size:1em}
-  .body ul{margin:0 0 .7rem;padding-left:1.2rem}
-
-  /* What it did, before the answer: one dim line per step. */
-  .trace{font:12.5px/1.7 ui-monospace,SFMono-Regular,Menlo,monospace;
-         color:var(--faint);margin-bottom:.6rem;display:flex;flex-direction:column}
-  .trace:empty{display:none}
-  .trace div{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .trace .warn{color:var(--warn)}
-  .trace .err{color:var(--err)}
-
-  .approve{border:1px solid var(--warn);border-radius:12px;padding:.85rem .95rem;margin:.2rem 0 .8rem}
-  .approve.block{border-color:var(--err)}
-  .approve .why{font-size:.85rem;color:var(--dim);margin-bottom:.6rem}
-  .approve pre{margin:0 0 .7rem}
-  .approve .row{display:flex;gap:.6rem;align-items:center}
-  .approve button{font:inherit;font-size:.85rem;border-radius:8px;padding:.35rem .9rem;
-                  cursor:pointer;background:none;color:var(--text);border:1px solid var(--line)}
-  .approve button.yes{border-color:var(--ok);color:var(--ok)}
-  .approve button:hover{background:var(--raise)}
-  .approve .settled{font-size:.85rem;color:var(--dim)}
-
-  footer{padding:0 1.25rem 1.1rem}
-  form{max-width:46rem;margin:0 auto;display:flex;gap:.5rem;align-items:flex-end;
-       background:var(--raise);border:1px solid var(--line);border-radius:14px;padding:.4rem .4rem .4rem .85rem}
-  form:focus-within{border-color:var(--accent)}
-  textarea{flex:1;resize:none;background:none;color:var(--text);border:0;outline:none;
-           font:inherit;padding:.35rem 0;max-height:11rem;min-height:1.7rem}
-  #send{font:inherit;font-size:.85rem;border:0;border-radius:10px;padding:.45rem .95rem;
-        cursor:pointer;background:var(--accent);color:#0e1013;font-weight:600}
-  #send.stop{background:none;color:var(--dim);border:1px solid var(--line);font-weight:400}
-  #send:disabled{opacity:.4;cursor:default}
-</style>
-</head>
-<body>
-
-<header>
-  <b>ARIA</b>
-  <span class="what"></span>
-  <button id="reset">New chat</button>
-</header>
-
-<div id="log">
-  <div class="msg aria"><div class="body">
-    Ask me anything about this machine. Anything that would change it stops and asks you first.
-  </div></div>
-</div>
-
-<footer>
-  <form id="composer">
-    <textarea id="q" rows="1" placeholder="Ask about your machine…"></textarea>
-    <button id="send" type="submit">Send</button>
-  </form>
-</footer>
-
-<script>
-const TOKEN = "__ARIA_TOKEN__";
-const log = document.getElementById("log");
-const input = document.getElementById("q");
-const send = document.getElementById("send");
-let streaming = false;
-
-const api = (path, body) => fetch(path, {
-  method: body === undefined ? "GET" : "POST",
-  headers: {"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"},
-  body: body === undefined ? undefined : JSON.stringify(body),
-});
-
-const el = (tag, cls, text) => {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text !== undefined) n.textContent = text;
-  return n;
-};
-const scroll = () => { log.scrollTop = log.scrollHeight; };
-
-// The model writes markdown; rendering the common subset is the difference
-// between `command -v code` reading as a command and reading as punctuation.
-// Everything is escaped first, so only the tags produced below can exist.
-function markdown(src){
-  const esc = (s) => s.replace(/[&<>]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
-  // Fenced blocks are lifted out first so nothing inside them is re-parsed.
-  // The placeholder is a control picture that esc() guarantees stays intact
-  // and that no ordinary answer contains — a bare number would collide with
-  // any sentence like "I found 5 files".
-  const MARK = "␟";
-  const blocks = [];
-  let s = esc(src).replace(/```[a-z]*\n?([\s\S]*?)```/g, (_, code) =>
-    MARK + (blocks.push("<pre><code>" + code.replace(/\n$/, "") + "</code></pre>") - 1) + MARK);
-  s = s.replace(/`([^`\n]+)`/g, "<code>$1</code>")
-       .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
-  const html = s.split(/\n{2,}/).map(para => {
-    const t = para.trim();
-    if (!t) return "";
-    if (t.startsWith(MARK) && t.endsWith(MARK)) return t;
-    if (/^[-*] /m.test(t) && t.split("\n").every(l => /^[-*] /.test(l.trim())))
-      return "<ul>" + t.split("\n").map(l => "<li>" + l.trim().slice(2) + "</li>").join("") + "</ul>";
-    return "<p>" + t.replace(/\n/g, "<br>") + "</p>";
-  }).join("");
-  return html.replace(new RegExp(MARK + "(\\d+)" + MARK, "g"), (_, i) => blocks[i]);
-}
-
-function addMessage(who, text){
-  const wrap = el("div", "msg " + who);
-  const trace = el("div", "trace");
-  const body = el("div", "body");
-  if (who === "aria") wrap.appendChild(trace);
-  if (text) { who === "aria" ? body.innerHTML = markdown(text) : body.textContent = text; }
-  wrap.appendChild(body);
-  log.appendChild(wrap);
-  scroll();
-  return {wrap, body, trace};
-}
-
-function traceLine(trace, cls, text){
-  const line = el("div", cls, text);
-  line.title = text;          // full text on hover; the line itself stays one row
-  trace.appendChild(line);
-  scroll();
-}
-
-function approvalCard(wrap, trace, ev){
-  const blocked = ev.risk === "block";
-  const card = el("div", "approve" + (blocked ? " block" : ""));
-  card.appendChild(el("div", "why", ev.reason));
-  card.appendChild(el("pre", null, ev.preview || ev.command || ""));
-  const row = el("div", "row");
-  const yes = el("button", "yes", "Run it");
-  const no = el("button", null, "Don't");
-  row.append(yes, no);
-  card.appendChild(row);
-  wrap.insertBefore(card, wrap.querySelector(".body"));
-  scroll();
-
-  const settle = async (approved) => {
-    yes.disabled = no.disabled = true;
-    await api("/api/approve", {id: ev.id, approved});
-    row.replaceChildren(el("span", "settled", approved ? "Approved." : "Declined."));
-  };
-  yes.onclick = () => settle(true);
-  no.onclick = () => settle(false);
-  card.tabIndex = 0; card.focus();
-}
-
-function handle(ev, wrap, body, trace){
-  switch (ev.type){
-    case "grounding":
-      traceLine(trace, null, "read " + ev.count + " excerpt(s) — " + ev.sources.slice(0,2).join(", "));
-      break;
-    case "tool_call":
-      traceLine(trace, null, ev.name + "(" + fmtArgs(ev.args) + ")");
-      break;
-    case "observation":
-      traceLine(trace, ev.ok ? null : "err",
-        "  " + (ev.text || "").split("\n").join(" · ").slice(0, 160));
-      break;
-    case "approval_request": approvalCard(wrap, trace, ev); break;
-    case "approval_resolved":
-      if (ev.timed_out) traceLine(trace, "warn", "approval timed out — not run");
-      break;
-    case "watchdog": traceLine(trace, "warn", "memory: " + ev.action + " — " + ev.reason); break;
-    case "limit": traceLine(trace, "warn", "stopped after " + ev.steps + " steps"); break;
-    case "cancelled": traceLine(trace, "warn", "cancelled"); break;
-    case "error": traceLine(trace, "err", ev.message); break;
-    case "final": body.innerHTML = markdown(ev.answer); break;
-  }
-  scroll();
-}
-
-const fmtArgs = (args) => Object.entries(args || {})
-  .map(([k, v]) => k + "=" + String(v).slice(0, 50)).join(", ");
-
-function setStreaming(on){
-  streaming = on;
-  send.textContent = on ? "Stop" : "Send";
-  send.classList.toggle("stop", on);
-}
-
-async function ask(text){
-  addMessage("you", text);
-  const {wrap, body, trace} = addMessage("aria", "");
-  setStreaming(true);
-  let answer = "";
-  try{
-    const res = await api("/api/ask/stream", {query: text});
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    while (true){
-      const {value, done} = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, {stream: true});
-      const parts = buffer.split("\n\n");
-      buffer = parts.pop();
-      for (const part of parts){
-        const line = part.trim();
-        if (!line.startsWith("data:")) continue;
-        let ev; try { ev = JSON.parse(line.slice(5).trim()); } catch { continue; }
-        if (ev.type === "final") answer = ev.answer;
-        handle(ev, wrap, body, trace);
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #fbfbfc;
+        --raise: #f1f3f7;
+        --line: #e3e6ec;
+        --text: #151922;
+        --dim: #5c6675;
+        --faint: #98a1b0;
+        --accent: #3763d1;
+        --ok: #2f9e44;
+        --warn: #a26b00;
+        --err: #c92a3f;
       }
     }
-  } catch(e){
-    traceLine(trace, "err", String(e));
-  }
-  if (!body.textContent.trim()) body.innerHTML = markdown(answer || "(no answer)");
-  setStreaming(false);
-  input.focus();
-}
 
-document.getElementById("composer").onsubmit = (e) => {
-  e.preventDefault();
-  if (streaming){ api("/api/cancel", {}); return; }
-  const text = input.value.trim();
-  if (!text) return;
-  input.value = ""; input.style.height = "auto";
-  ask(text);
-};
-document.getElementById("reset").onclick = async () => {
-  await api("/api/reset", {});
-  log.replaceChildren();
-  addMessage("aria", "New conversation.");
-};
-input.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey){ e.preventDefault(); document.getElementById("composer").requestSubmit(); }
-});
-input.addEventListener("input", () => {
-  input.style.height = "auto";
-  input.style.height = Math.min(input.scrollHeight, 176) + "px";
-});
+    * {
+      box-sizing: border-box
+    }
 
-input.focus();
-</script>
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 15.5px/1.65 ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      display: flex;
+      flex-direction: column;
+      height: 100vh
+    }
+
+    header {
+      display: flex;
+      align-items: baseline;
+      gap: .7rem;
+      padding: .75rem 1.25rem;
+      border-bottom: 1px solid var(--line)
+    }
+
+    header b {
+      font-size: .9rem;
+      letter-spacing: .12em;
+      font-weight: 600
+    }
+
+    header .what {
+      flex: 1
+    }
+
+    header button {
+      font: inherit;
+      font-size: .78rem;
+      background: none;
+      color: var(--dim);
+      border: 0;
+      padding: .2rem .1rem;
+      cursor: pointer
+    }
+
+    header button:hover {
+      color: var(--text)
+    }
+
+    #log {
+      flex: 1;
+      overflow-y: auto;
+      padding: 1.75rem 1.25rem 2.5rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1.6rem
+    }
+
+    .msg {
+      max-width: 46rem;
+      width: 100%;
+      margin: 0 auto
+    }
+
+    /* You: a quiet right-aligned bubble. ARIA: plain prose, no container. */
+    .msg.you {
+      display: flex;
+      justify-content: flex-end
+    }
+
+    .msg.you .body {
+      background: var(--raise);
+      border-radius: 14px;
+      padding: .55rem .9rem;
+      max-width: 80%;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere
+    }
+
+    .msg.aria .body {
+      overflow-wrap: anywhere
+    }
+
+    .msg.aria .body:empty::after {
+      content: "▋";
+      color: var(--faint);
+      animation: blink 1.1s steps(2) infinite
+    }
+
+    @keyframes blink {
+      50% {
+        opacity: 0
+      }
+    }
+
+    .body p {
+      margin: 0 0 .7rem
+    }
+
+    .body p:last-child {
+      margin-bottom: 0
+    }
+
+    .body code {
+      background: var(--raise);
+      border-radius: 5px;
+      padding: .08rem .32rem;
+      font: .88em/1.4 ui-monospace, SFMono-Regular, Menlo, monospace
+    }
+
+    .body pre {
+      background: var(--raise);
+      border-radius: 10px;
+      padding: .7rem .85rem;
+      margin: 0 0 .7rem;
+      overflow-x: auto;
+      font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace
+    }
+
+    .body pre code {
+      background: none;
+      padding: 0;
+      font-size: 1em
+    }
+
+    .body ul {
+      margin: 0 0 .7rem;
+      padding-left: 1.2rem
+    }
+
+    /* What it did, before the answer: one dim line per step. */
+    .trace {
+      font: 12.5px/1.7 ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: var(--faint);
+      margin-bottom: .6rem;
+      display: flex;
+      flex-direction: column
+    }
+
+    .trace:empty {
+      display: none
+    }
+
+    .trace div {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap
+    }
+
+    .trace .warn {
+      color: var(--warn)
+    }
+
+    .trace .err {
+      color: var(--err)
+    }
+
+    .approve {
+      border: 1px solid var(--warn);
+      border-radius: 12px;
+      padding: .85rem .95rem;
+      margin: .2rem 0 .8rem
+    }
+
+    .approve.block {
+      border-color: var(--err)
+    }
+
+    .approve .why {
+      font-size: .85rem;
+      color: var(--dim);
+      margin-bottom: .6rem
+    }
+
+    .approve pre {
+      margin: 0 0 .7rem
+    }
+
+    .approve .row {
+      display: flex;
+      gap: .6rem;
+      align-items: center
+    }
+
+    .approve button {
+      font: inherit;
+      font-size: .85rem;
+      border-radius: 8px;
+      padding: .35rem .9rem;
+      cursor: pointer;
+      background: none;
+      color: var(--text);
+      border: 1px solid var(--line)
+    }
+
+    .approve button.yes {
+      border-color: var(--ok);
+      color: var(--ok)
+    }
+
+    .approve button:hover {
+      background: var(--raise)
+    }
+
+    .approve .settled {
+      font-size: .85rem;
+      color: var(--dim)
+    }
+
+    footer {
+      padding: 0 1.25rem 1.1rem
+    }
+
+    form {
+      max-width: 46rem;
+      margin: 0 auto;
+      display: flex;
+      gap: .5rem;
+      align-items: flex-end;
+      background: var(--raise);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: .4rem .4rem .4rem .85rem
+    }
+
+    form:focus-within {
+      border-color: var(--accent)
+    }
+
+    textarea {
+      flex: 1;
+      resize: none;
+      background: none;
+      color: var(--text);
+      border: 0;
+      outline: none;
+      font: inherit;
+      padding: .35rem 0;
+      max-height: 11rem;
+      min-height: 1.7rem
+    }
+
+    #send {
+      font: inherit;
+      font-size: .85rem;
+      border: 0;
+      border-radius: 10px;
+      padding: .45rem .95rem;
+      cursor: pointer;
+      background: var(--accent);
+      color: #0e1013;
+      font-weight: 600
+    }
+
+    #send.stop {
+      background: none;
+      color: var(--dim);
+      border: 1px solid var(--line);
+      font-weight: 400
+    }
+
+    #send:disabled {
+      opacity: .4;
+      cursor: default
+    }
+  </style>
+</head>
+
+<body>
+
+  <header>
+    <b>ARIA</b>
+    <span class="what"></span>
+    <button id="reset">New chat</button>
+  </header>
+
+  <div id="log">
+    <div class="msg aria">
+      <div class="body">
+        Ask me anything about your machine.
+      </div>
+    </div>
+  </div>
+
+  <footer>
+    <form id="composer">
+      <textarea id="q" rows="1" placeholder="Ask about your machine…"></textarea>
+      <button id="send" type="submit">Send</button>
+    </form>
+  </footer>
+
+  <script>
+    const TOKEN = "__ARIA_TOKEN__";
+    const log = document.getElementById("log");
+    const input = document.getElementById("q");
+    const send = document.getElementById("send");
+    let streaming = false;
+
+    const api = (path, body) => fetch(path, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { "Authorization": "Bearer " + TOKEN, "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+
+    const el = (tag, cls, text) => {
+      const n = document.createElement(tag);
+      if (cls) n.className = cls;
+      if (text !== undefined) n.textContent = text;
+      return n;
+    };
+    const scroll = () => { log.scrollTop = log.scrollHeight; };
+
+    // The model writes markdown; rendering the common subset is the difference
+    // between `command -v code` reading as a command and reading as punctuation.
+    // Everything is escaped first, so only the tags produced below can exist.
+    function markdown(src) {
+      const esc = (s) => s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+      // Fenced blocks are lifted out first so nothing inside them is re-parsed.
+      // The placeholder is a control picture that esc() guarantees stays intact
+      // and that no ordinary answer contains — a bare number would collide with
+      // any sentence like "I found 5 files".
+      const MARK = "␟";
+      const blocks = [];
+      let s = esc(src).replace(/```[a-z]*\n?([\s\S]*?)```/g, (_, code) =>
+        MARK + (blocks.push("<pre><code>" + code.replace(/\n$/, "") + "</code></pre>") - 1) + MARK);
+      s = s.replace(/`([^`\n]+)`/g, "<code>$1</code>")
+        .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+      const html = s.split(/\n{2,}/).map(para => {
+        const t = para.trim();
+        if (!t) return "";
+        if (t.startsWith(MARK) && t.endsWith(MARK)) return t;
+        if (/^[-*] /m.test(t) && t.split("\n").every(l => /^[-*] /.test(l.trim())))
+          return "<ul>" + t.split("\n").map(l => "<li>" + l.trim().slice(2) + "</li>").join("") + "</ul>";
+        return "<p>" + t.replace(/\n/g, "<br>") + "</p>";
+      }).join("");
+      return html.replace(new RegExp(MARK + "(\\d+)" + MARK, "g"), (_, i) => blocks[i]);
+    }
+
+    function addMessage(who, text) {
+      const wrap = el("div", "msg " + who);
+      const trace = el("div", "trace");
+      const body = el("div", "body");
+      if (who === "aria") wrap.appendChild(trace);
+      if (text) { who === "aria" ? body.innerHTML = markdown(text) : body.textContent = text; }
+      wrap.appendChild(body);
+      log.appendChild(wrap);
+      scroll();
+      return { wrap, body, trace };
+    }
+
+    function traceLine(trace, cls, text) {
+      const line = el("div", cls, text);
+      line.title = text;          // full text on hover; the line itself stays one row
+      trace.appendChild(line);
+      scroll();
+    }
+
+    function approvalCard(wrap, trace, ev) {
+      const blocked = ev.risk === "block";
+      const card = el("div", "approve" + (blocked ? " block" : ""));
+      card.appendChild(el("div", "why", ev.reason));
+      card.appendChild(el("pre", null, ev.preview || ev.command || ""));
+      const row = el("div", "row");
+      const yes = el("button", "yes", "Run it");
+      const no = el("button", null, "Don't");
+      row.append(yes, no);
+      card.appendChild(row);
+      wrap.insertBefore(card, wrap.querySelector(".body"));
+      scroll();
+
+      const settle = async (approved) => {
+        yes.disabled = no.disabled = true;
+        await api("/api/approve", { id: ev.id, approved });
+        row.replaceChildren(el("span", "settled", approved ? "Approved." : "Declined."));
+      };
+      yes.onclick = () => settle(true);
+      no.onclick = () => settle(false);
+      card.tabIndex = 0; card.focus();
+    }
+
+    function handle(ev, wrap, body, trace) {
+      switch (ev.type) {
+        case "grounding":
+          traceLine(trace, null, "read " + ev.count + " excerpt(s) — " + ev.sources.slice(0, 2).join(", "));
+          break;
+        case "tool_call":
+          traceLine(trace, null, ev.name + "(" + fmtArgs(ev.args) + ")");
+          break;
+        case "observation":
+          traceLine(trace, ev.ok ? null : "err",
+            "  " + (ev.text || "").split("\n").join(" · ").slice(0, 160));
+          break;
+        case "approval_request": approvalCard(wrap, trace, ev); break;
+        case "approval_resolved":
+          if (ev.timed_out) traceLine(trace, "warn", "approval timed out — not run");
+          break;
+        case "watchdog": traceLine(trace, "warn", "memory: " + ev.action + " — " + ev.reason); break;
+        case "limit": traceLine(trace, "warn", "stopped after " + ev.steps + " steps"); break;
+        case "cancelled": traceLine(trace, "warn", "cancelled"); break;
+        case "error": traceLine(trace, "err", ev.message); break;
+        case "final": body.innerHTML = markdown(ev.answer); break;
+      }
+      scroll();
+    }
+
+    const fmtArgs = (args) => Object.entries(args || {})
+      .map(([k, v]) => k + "=" + String(v).slice(0, 50)).join(", ");
+
+    function setStreaming(on) {
+      streaming = on;
+      send.textContent = on ? "Stop" : "Send";
+      send.classList.toggle("stop", on);
+    }
+
+    async function ask(text) {
+      addMessage("you", text);
+      const { wrap, body, trace } = addMessage("aria", "");
+      setStreaming(true);
+      let answer = "";
+      try {
+        const res = await api("/api/ask/stream", { query: text });
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const parts = buffer.split("\n\n");
+          buffer = parts.pop();
+          for (const part of parts) {
+            const line = part.trim();
+            if (!line.startsWith("data:")) continue;
+            let ev; try { ev = JSON.parse(line.slice(5).trim()); } catch { continue; }
+            if (ev.type === "final") answer = ev.answer;
+            handle(ev, wrap, body, trace);
+          }
+        }
+      } catch (e) {
+        traceLine(trace, "err", String(e));
+      }
+      if (!body.textContent.trim()) body.innerHTML = markdown(answer || "(no answer)");
+      setStreaming(false);
+      input.focus();
+    }
+
+    document.getElementById("composer").onsubmit = (e) => {
+      e.preventDefault();
+      if (streaming) { api("/api/cancel", {}); return; }
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = ""; input.style.height = "auto";
+      ask(text);
+    };
+    document.getElementById("reset").onclick = async () => {
+      await api("/api/reset", {});
+      log.replaceChildren();
+      addMessage("aria", "New conversation.");
+    };
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); document.getElementById("composer").requestSubmit(); }
+    });
+    input.addEventListener("input", () => {
+      input.style.height = "auto";
+      input.style.height = Math.min(input.scrollHeight, 176) + "px";
+    });
+
+    input.focus();
+  </script>
 </body>
+
 </html>
