@@ -156,3 +156,16 @@ if __name__ == "__main__":
             failures += 1
             print(f"FAIL  {fn.__name__}: {exc}")
     raise SystemExit(1 if failures else 0)
+
+
+def test_optional_gpu_library_discovery_is_bounded(monkeypatch):
+    from profiler import gpu
+
+    def bounded(pattern, **options):
+        assert "**" not in pattern and not options.get("recursive")
+        return ["libze_loader.so.1"] if "linux-gnu/libze_loader" in pattern else []
+
+    monkeypatch.setattr(gpu.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(gpu, "find_library", lambda name: None)
+    monkeypatch.setattr(gpu.glob, "glob", bounded)
+    assert "Level Zero (SYCL)" in gpu._detect_compute_apis()

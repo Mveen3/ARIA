@@ -19,6 +19,7 @@ for NVIDIA VRAM. Other platforms get a best-effort result rather than a guess.
 
 from __future__ import annotations
 
+from ctypes.util import find_library
 import glob
 import platform
 import re
@@ -57,8 +58,9 @@ def _detect_compute_apis() -> tuple[str, ...]:
     if have_command("clinfo") or glob.glob("/etc/OpenCL/vendors/*.icd"):
         apis.append("OpenCL")
     # Level Zero (Intel oneAPI / SYCL backend)
-    if glob.glob("/usr/lib/**/libze_loader.so*", recursive=True) \
-            or glob.glob("/usr/lib*/libze_loader.so*"):
+    if platform.system() == "Linux" and (
+            find_library("ze_loader") or glob.glob("/usr/lib/*-linux-gnu/libze_loader.so*")
+            or glob.glob("/usr/lib*/libze_loader.so*")):
         apis.append("Level Zero (SYCL)")
     # Platform-native APIs
     system = platform.system()
