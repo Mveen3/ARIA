@@ -4,6 +4,9 @@ on:
     paths:
       - 'orchestration/**'
       - 'interface/**'
+      - 'inference/**'
+      - 'resource_manager/**'
+      - 'tests/test_inference_smoke.py'
       - 'tests/test_native_smoke.py'
       - '.github/workflows/native-smoke.yml'
   workflow_dispatch:
@@ -28,5 +31,9 @@ jobs:
           python-version: '3.12'
           channels: conda-forge
           miniforge-version: latest
-      - run: conda install -y numpy psutil pytest
+      - run: conda install -y numpy psutil pytest 'llama-cpp-python>=0.3.16,<0.4'
       - run: python -m pytest -q tests/test_native_smoke.py tests/test_interface_smoke.py
+      - name: Provision the pinned XS model
+        run: python -c "from inference.registry import ModelRegistry; ModelRegistry().provision('XS')"
+      - name: Load and generate on this runner
+        run: python -m pytest -q tests/test_inference_smoke.py::test_real_load_metadata_and_generate
