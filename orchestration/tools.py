@@ -24,9 +24,12 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
+from itertools import chain, islice
 from collections.abc import Callable
 from pathlib import Path
+from fnmatch import fnmatch
 
 from retrieval import freshness
 
@@ -155,17 +158,12 @@ class ToolRegistry:
         if verdict.risk is Risk.SAFE:
             return None
         if verdict.risk is Risk.BLOCK:
-            return ToolResult(False, "", error=(
-                f"REFUSED — {verdict.reason}\n"
-                f"If you want this done, run it yourself:\n    {verdict.summary}"))
+            return ToolResult(False, "", error=f"REFUSED — {verdict.reason}", refused=True)
         if self._approve is None:
-            return ToolResult(False, "", error=(
-                f"NEEDS APPROVAL — {verdict.reason} No approval channel is "
-                "connected, so it was not run."))
+            return ToolResult(False, "", error=f"NEEDS APPROVAL — {verdict.reason} No approval channel is connected.",
+                              refused=True)
         if not self._approve(action, verdict):
-            return ToolResult(False, "", error=(
-                "The user declined this action. Do not retry it; explain what you "
-                "wanted to do and why, or suggest a safer alternative."))
+            return ToolResult(False, "", error="The user declined this action. It was not run.", refused=True)
         return None
 
     # ------------------------------------------------------- read-only tools
@@ -205,7 +203,10 @@ class ToolRegistry:
         if target.is_dir():
             return ToolResult(False, "", error=f"{target} is a directory; use list_dir")
         try:
-            text = target.read_text(encoding="utf-8", errors="replace")
+            if not target.is_file():
+                return ToolResult(False, "", error="expected a regular file")
+            with target.open(encoding="utf-8", errors="replace") as stream:
+                text = stream.read(_MAX_FILE_CHARS + 1)
         except OSError as exc:
             return ToolResult(False, "", error=f"cannot read {target}: {exc}")
         if len(text) > _MAX_FILE_CHARS:
@@ -214,10 +215,10 @@ class ToolRegistry:
 
     def _list_dir(self, path: str = ".") -> ToolResult:
         target = Path(path).expanduser()
-        if not target.is_dir():
-            return ToolResult(False, "", error=f"not a directory: {target}")
+        if safety.is_secret_path(target) or not target.is_dir():
+            return ToolResult(False, "", error="directory unavailable")
         try:
-            entries = sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name))
+            entries = sorted((p for p in target.iterdir() if not safety.is_secret_path(p)), key=lambda p: (not p.is_dir(), p.name))
         except OSError as exc:
             return ToolResult(False, "", error=f"cannot list {target}: {exc}")
         lines = []
@@ -235,56 +236,58 @@ class ToolRegistry:
         roots = [Path(path).expanduser()] if path else self._search_roots
         hits: list[str] = []
         for root in roots:
-            if not root.is_dir():
+            if safety.is_secret_path(root) or not root.is_dir():
                 continue
-            for found in root.rglob(pattern):
-                if safety.is_secret_path(found):
-                    continue
-                hits.append(str(found))
-                if len(hits) >= _MAX_MATCHES:
-                    break
-            if len(hits) >= _MAX_MATCHES:
-                break
+            for folder, dirs, files in os.walk(root, followlinks=False):
+                dirs[:] = [d for d in dirs if not safety.is_secret_path(Path(folder) / d)]
+                for name in dirs + files:
+                    found = Path(folder) / name
+                    if fnmatch(name, pattern) or found.relative_to(root).match(pattern):
+                        if not safety.is_secret_path(found):
+                            hits.append(str(found))
+                            if len(hits) >= _MAX_MATCHES:
+                                return ToolResult(True, "\n".join(hits))
         return ToolResult(True, "\n".join(hits) or f"(no files matching {pattern!r})")
 
     def _search_text(self, pattern: str, path: str = "") -> ToolResult:
         """Grep with ripgrep when it is installed, and a Python walk when it is not."""
         roots = [Path(path).expanduser()] if path else self._search_roots
-        if _has_ripgrep():
-            return self._ripgrep(pattern, roots)
-        return self._python_grep(pattern, roots)
-
-    def _ripgrep(self, pattern: str, roots: list[Path]) -> ToolResult:
-        argv = ["rg", "--line-number", "--no-heading", "--color=never",
-                "--max-count=3", "--max-filesize=2M", "-F", pattern,
-                *[str(r) for r in roots if r.exists()]]
-        try:
-            proc = subprocess.run(argv, capture_output=True, text=True, timeout=45,
-                                  check=False)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            return ToolResult(False, "", error=f"search failed: {exc}")
-        lines = [ln for ln in proc.stdout.splitlines()
-                 if not safety.is_secret_path(ln.split(":", 1)[0])][:_MAX_MATCHES]
-        return ToolResult(True, "\n".join(lines) or f"(no matches for {pattern!r})")
-
-    def _python_grep(self, pattern: str, roots: list[Path]) -> ToolResult:
         from retrieval.extractors import iter_source_files
 
-        hits: list[str] = []
-        for root in roots:
-            for file in iter_source_files(root):
-                if safety.is_secret_path(file):
-                    continue
+        if not pattern:
+            return ToolResult(False, "", error="provide a non-empty literal search string")
+        files = chain.from_iterable(iter_source_files(root, all_formats=True) for root in roots)
+        hits = []
+        rg = shutil.which("rg")
+        if rg:
+            # Give rg only pre-screened files. Filtering its output afterwards
+            # can expose protected contents when rg suppresses a lone filename.
+            while batch := list(islice(files, 128)):
+                proc = subprocess.run(
+                    [rg, "--no-heading", "--with-filename", "--line-number", "--color=never",
+                     "--max-count=3", "--max-columns=200", "--max-columns-preview",
+                     "-F", "--", pattern, *batch], capture_output=True, text=True,
+                    errors="replace", timeout=15, check=False)
+                hits.extend(proc.stdout.splitlines())
+                if len(hits) >= _MAX_MATCHES:
+                    break
+        else:
+            for path in files:
                 try:
-                    for number, line in enumerate(
-                            file.read_text("utf-8", errors="replace").splitlines(), 1):
-                        if pattern in line:
-                            hits.append(f"{file}:{number}: {line.strip()[:180]}")
+                    with path.open("rb") as stream:
+                        if b"\0" in stream.peek(4096)[:4096]:
+                            continue
+                        for number, line in enumerate(stream, 1):
+                            decoded = line.decode("utf-8", errors="replace")
+                            if pattern in decoded:
+                                hits.append(f"{path}:{number}: {decoded.strip()[:180]}")
                             if len(hits) >= _MAX_MATCHES:
-                                return ToolResult(True, "\n".join(hits))
+                                break
                 except OSError:
                     continue
-        return ToolResult(True, "\n".join(hits) or f"(no matches for {pattern!r})")
+                if len(hits) >= _MAX_MATCHES:
+                    break
+        return ToolResult(True, "\n".join(hits[:_MAX_MATCHES]) or f"(no matches for {pattern!r})")
 
     def _system_report(self, topic: str = "overview") -> ToolResult:
         return ToolResult(True, system_tools.collect(topic.strip().lower(), self._executor))
@@ -303,6 +306,7 @@ class ToolRegistry:
         return self._exec_result(self._executor.run_python(code))
 
     def _write_file(self, path: str, content: str) -> ToolResult:
+        path = str(self._executor.workspace / Path(path).expanduser())
         refusal = self._gate(Action("write_file", path=path, content=content))
         if refusal is not None:
             return refusal
@@ -310,6 +314,7 @@ class ToolRegistry:
         return ToolResult(result.ok, result.stdout, error=result.error)
 
     def _delete_file(self, path: str) -> ToolResult:
+        path = str(self._executor.workspace / Path(path).expanduser())
         refusal = self._gate(Action("delete_file", path=path))
         if refusal is not None:
             return refusal
@@ -317,14 +322,22 @@ class ToolRegistry:
         return ToolResult(result.ok, result.stdout, error=result.error)
 
     # ------------------------------------------------------------ web tools
+    def approve_search(self, query: str) -> bool:
+        return self._allow_web and self._gate(Action("web_search", command=query)) is None
+
     def _web_search(self, query: str) -> ToolResult:
+        refusal = self._gate(Action("web_search", command=query))
+        if refusal is not None:
+            return refusal
         try:
-            hits = web_tools.search(query)
+            return ToolResult(True, web_tools.research(query))
         except web_tools.WebError as exc:
             return ToolResult(False, "", error=f"web search unavailable: {exc}")
-        return ToolResult(True, web_tools.render_results(hits))
 
     def _web_fetch(self, url: str) -> ToolResult:
+        refusal = self._gate(Action("web_fetch", command=url))
+        if refusal is not None:
+            return refusal
         try:
             return ToolResult(True, web_tools.fetch(url))
         except web_tools.WebError as exc:
@@ -344,18 +357,6 @@ class ToolRegistry:
                           error="" if result.ok else f"exit {result.exit_code}")
 
 
-_RIPGREP: bool | None = None
-
-
-def _has_ripgrep() -> bool:
-    global _RIPGREP
-    if _RIPGREP is None:
-        from shutil import which
-
-        _RIPGREP = which("rg") is not None
-    return _RIPGREP
-
-
 def approval_summary(action: Action, verdict: safety.Verdict) -> dict:
     """The payload a front-end shows the user when asking to approve an action."""
     body = action.command or action.path
@@ -371,10 +372,8 @@ def approval_summary(action: Action, verdict: safety.Verdict) -> dict:
 
 def _preview(action: Action) -> str:
     if action.tool == "write_file":
-        head = "\n".join(action.content.splitlines()[:12])
-        more = max(0, len(action.content.splitlines()) - 12)
-        return head + (f"\n… (+{more} more lines)" if more else "")
-    return action.command[:2000]
+        return action.content
+    return action.command
 
 
 def normalize_path(path: str) -> str:

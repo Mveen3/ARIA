@@ -306,7 +306,8 @@ def placement_from_state(state) -> Placement | None:
         return Placement(None, 0, False, context, 0, False,
                          choice.note or "Setup selected the CPU path.")
     device = Accelerator(
-        backend=choice.backend.capitalize() if choice.backend.islower() else choice.backend,
+        backend={"cuda": "CUDA", "rocm": "ROCm", "vulkan": "Vulkan", "metal": "Metal"}.get(
+            choice.backend.lower(), choice.backend),
         device_index=choice.device_index or 0,
         name=choice.name,
         description=choice.name,

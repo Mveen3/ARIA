@@ -154,11 +154,11 @@ def test_measured_loss_turns_an_allowed_feature_off():
     assert feats.hyde is False and feats.multi_hop is False
 
 
-def test_slow_generation_disables_the_extra_inference_pass():
+def test_slow_generation_uses_short_expansions():
     """HyDE and multi-hop cost a pass each; below a usable decode rate they hurt."""
     feats = resolve_features(default_config(), _inputs(decode_tok_s=6.0))
-    assert feats.hyde is False and feats.multi_hop is False
-    assert "over the" in feats.reasons["hyde"]
+    assert feats.hyde and feats.multi_hop
+    assert "15 generated tokens" in feats.reasons["hyde"]
 
 
 def test_reranking_needs_room_for_the_cross_encoder():

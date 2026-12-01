@@ -102,17 +102,17 @@ def test_apply_measurement_replaces_estimate():
 
 
 # ---------------------------------------------- model-dependent (skip if absent)
-def _model_available() -> bool:
-    return ModelRegistry().is_provisioned("M")
+# Run the real checks with an installed model even on an XS-only laptop.
+_TEST_TIER = next((tier for tier in GENERATION_MODELS if ModelRegistry().is_provisioned(tier)), None)
 
 
-@pytest.mark.skipif(not _model_available(), reason="M-tier model not provisioned")
+@pytest.mark.skipif(_TEST_TIER is None, reason="no generation model provisioned")
 def test_real_load_metadata_and_generate():
     from inference.engine import InferenceEngine
     from inference.models import BoundaryType
     from resource_manager.planner import plan_session
 
-    plan = plan_session()
+    plan = plan_session(max_tier=_TEST_TIER)
     engine = InferenceEngine(plan)
     meta = engine.load()
     # Real metadata read from the GGUF (replaces planning's estimates).
@@ -152,7 +152,7 @@ def test_prefix_cache_is_off_on_a_gpu_and_on_for_cpu_inference():
     assert InferenceEngine(plan)._prefix_cache_budget() == 0
 
 
-@pytest.mark.skipif(not _model_available(), reason="M-tier model not provisioned")
+@pytest.mark.skipif(_TEST_TIER is None, reason="no generation model provisioned")
 def test_repeated_turns_do_not_grow_resident_memory():
     """Resident memory must not grow without bound across turns.
 
@@ -165,7 +165,7 @@ def test_repeated_turns_do_not_grow_resident_memory():
     from inference.engine import InferenceEngine
     from resource_manager.planner import plan_session
 
-    engine = InferenceEngine(plan_session())
+    engine = InferenceEngine(plan_session(max_tier=_TEST_TIER))
     engine.load()
     proc = psutil.Process()
     try:
@@ -181,3 +181,47 @@ def test_repeated_turns_do_not_grow_resident_memory():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+def test_disabled_cache_skips_snapshot_and_stream_handles_split_markers():
+    from types import SimpleNamespace
+    from inference.gateway import InferenceGateway
+    from inference.models import BoundaryType
+
+    class Backend:
+        eos_token_id = 0
+
+        def load(self, *args, **kwargs):
+            pass
+
+        def metadata(self):
+            return SimpleNamespace(n_layers=2, n_kv_heads=1, head_dim=32)
+
+        def reset(self):
+            self.tokens = iter([1, 2, 3, 4, 5])
+
+        def tokenize(self, text, **kwargs):
+            return [10]
+
+        def eval(self, tokens):
+            pass
+
+        def sample(self):
+            return next(self.tokens)
+
+        def accept(self, token):
+            pass
+
+        def detokenize_bytes(self, tokens):
+            return [b"", b"caf", b"\xc3", b"\xa9", b"</tool_", b"call>"][tokens[0]]
+
+        def save_state(self):
+            pytest.fail("snapshot allocated with cache disabled")
+
+    gateway = InferenceGateway(backend=Backend())
+    gateway.load_model(model_path="test", context_length=64, threads=1, gpu_layers=0,
+                       kv_cache_budget_bytes=0)
+    handle = gateway.prefill("sys")
+    chunks = list(gateway.generate_stream(handle, "question", stop=("</tool_call>",)))
+    assert "".join(c.text for c in chunks if c.type == BoundaryType.TOKEN) == "café"
+    assert chunks[-1].payload == "café"

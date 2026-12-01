@@ -215,7 +215,7 @@ class ModelRegistry:
         tmp.replace(dest)
 
     def _sha256(self, path: Path) -> str:
-        """SHA-256 of a file, memoized per (path, size, mtime) for this process.
+        """SHA-256 of a file, memoized per (path, device, inode, size, mtime, ctime) for this process.
 
         Verification is not cheap on a multi-gigabyte model, and it runs on every
         resolve. Caching within a single process keeps the guarantee intact — the
@@ -227,7 +227,7 @@ class ModelRegistry:
             stat = path.stat()
         except OSError:
             return ""
-        key = (str(path), stat.st_size, stat.st_mtime_ns)
+        key = (str(path), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
         cached = _HASH_CACHE.get(key)
         if cached:
             return cached
@@ -243,4 +243,4 @@ class ModelRegistry:
     progress_hook = staticmethod(lambda message: console.detail(message))
 
 
-_HASH_CACHE: dict[tuple[str, int, int], str] = {}
+_HASH_CACHE: dict[tuple[str, int, int, int, int, int], str] = {}

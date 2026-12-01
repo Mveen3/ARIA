@@ -29,7 +29,6 @@ from .dense_index import DenseIndex
 from .embedding import Embedder
 from .extractors import (
     MAX_CHUNKS_PER_FILE,
-    ExtractedDoc,
     extract,
     iter_source_files,
 )
@@ -77,15 +76,20 @@ def ingest_paths(
     # seconds to parse) is loaded only once that decision comes back "yes",
     # because the common case at startup is that nothing has changed and paying
     # seconds to confirm it would defeat the point of checking at all.
+    stamp = store.read_stamp()
     old_fp = store.read_fingerprints()
     old_state = store.read_file_states()
     dense = DenseIndex(store.dir)
-    reusable = dense.exists() and bool(old_fp)
+    from .guard import IndexIncompatibleError, check
+    reusable = dense.exists() and stamp is not None
+    if reusable:
+        try:
+            check(stamp, plan)
+        except IndexIncompatibleError:
+            reusable = False
 
-    # Discover current files under the approved paths. Extraction happens during
-    # the walk so a home directory is read once, not enumerated then re-read, and
-    # progress is reported by count rather than per file — on 20 000 files a line
-    # each is not progress, it is a wall of text.
+    # Keep only paths during discovery. Read each changed document when it is
+    # ready to embed, so peak memory does not include the full source corpus.
     #
     # A file whose mtime and size match what was recorded cannot have new content
     # to embed, so it is never opened. That is what makes re-checking freshness at
@@ -99,30 +103,24 @@ def ingest_paths(
     # changed" fast path below from ever firing — the walk was cheap and the
     # refresh still rebuilt the whole index every single startup.
     current_state: dict[str, str] = {}
-    current_docs: dict[str, ExtractedDoc] = {}   # files that need (re-)embedding
+    changed_paths: list[str] = []
     unchanged: list[str] = []                    # indexed, provably untouched
     scanned = 0
     for root in paths:
         for f in iter_source_files(Path(root), pdf=pdf, exclude=exclude):
             scanned += 1
             if scanned % 200 == 0:
-                progress(f"scanning — {scanned} files, {len(current_docs)} changed")
+                progress(f"scanning — {scanned} files, {len(changed_paths)} changed")
             path = str(f)
+            if path in current_state:
+                continue
             state = freshness.file_state(f)
+            current_state[path] = state
             if reusable and state and old_state.get(path) == state:
-                current_state[path] = state
                 if path in old_fp:
                     unchanged.append(path)
                 continue                 # not in old_fp → known to yield nothing
-            doc = extract(f)
-            if doc is None:
-                # Unreadable or filtered. Still record it, so the next pass can
-                # skip it without opening it again.
-                if state:
-                    current_state[path] = state
-                continue
-            current_state[doc.path] = state or freshness.file_state(doc.path)
-            current_docs[doc.path] = doc
+            changed_paths.append(path)
 
     stats.files_removed = sum(1 for p in old_fp if p not in current_state)
 
@@ -130,7 +128,7 @@ def ingest_paths(
     # Rewriting 17 500 chunks, a 27 MB vector matrix and the BM25 postings to
     # arrive at byte-identical files is pure cost, and it is the common case
     # every time ARIA starts.
-    if reusable and not current_docs and not stats.files_removed:
+    if reusable and not changed_paths and not stats.files_removed:
         stats.files_reused = stats.files_seen = len(unchanged)
         stats.chunks_total = store.count_chunks()
         if current_state != old_state:
@@ -144,8 +142,9 @@ def ingest_paths(
     # the top is what lets a caller hand over an unloaded embedder and pay
     # nothing when nothing has changed; `load()` is idempotent, so a caller that
     # already loaded one is unaffected.
-    embedder.load()
-    old_chunks = store.read_chunks()
+    dimension = embedder.load() if changed_paths or not reusable else stamp.embedding_dim
+    may_reuse_chunks = unchanged or any(path in old_fp for path in changed_paths)
+    old_chunks = store.read_chunks() if reusable and may_reuse_chunks else []
     old_vectors = None
     if reusable and old_chunks:
         dense.load()
@@ -157,7 +156,7 @@ def ingest_paths(
     new_chunks: list[Chunk] = []
     new_vectors: list[np.ndarray] = []
     new_fp: dict[str, str] = {}
-    total_new = len(current_docs)
+    total_new = len(changed_paths)
 
     for path in unchanged:
         rows = old_by_path.get(path)
@@ -172,7 +171,10 @@ def ingest_paths(
             new_vectors.append(old_vectors[row])
         stats.files_reused += 1
 
-    for path, doc in current_docs.items():
+    for path in changed_paths:
+        doc = extract(Path(path))
+        if doc is None:
+            continue
         if (old_fp.get(path) == doc.fingerprint and path in old_by_path
                 and old_vectors is not None):
             new_fp[path] = doc.fingerprint
@@ -213,11 +215,10 @@ def ingest_paths(
 
     if not new_chunks:
         progress("no indexable content found.")
-        stats.seconds = time.perf_counter() - t0
-        return stats
 
     # Reassign stable ordinals/ids per document and write everything atomically.
-    matrix = np.ascontiguousarray(np.vstack(new_vectors), dtype=np.float32)
+    matrix = (np.ascontiguousarray(np.vstack(new_vectors), dtype=np.float32) if new_vectors
+              else np.empty((0, dimension), dtype=np.float32))
     dense.write(matrix)
     sparse = SparseIndex(store.dir)
     sparse.build([c.text for c in new_chunks])
@@ -226,7 +227,7 @@ def ingest_paths(
     store.write_fingerprints(new_fp)
     store.write_file_states(current_state)
     store.write_stamp(make_stamp(
-        plan, embedding_dim=embedder.dim,
+        plan, embedding_dim=dimension,
         created_at=datetime.now(timezone.utc).isoformat(timespec="seconds")))
 
     stats.seconds = time.perf_counter() - t0

@@ -19,6 +19,7 @@ Session Plan; the Gateway does not decide policy.
 
 from __future__ import annotations
 
+import codecs
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -81,7 +82,7 @@ class InferenceGateway:
         # Real KV bytes/token from actual metadata (2 = fp16 K and V element).
         m = self._meta
         self._kv_bytes_per_token = 2 * m.n_layers * m.n_kv_heads * m.head_dim * 2
-        self._cache = PrefixKVCache(kv_cache_budget_bytes)
+        self._cache = PrefixKVCache(kv_cache_budget_bytes) if kv_cache_budget_bytes > 0 else None
         return m
 
     def unload_model(self) -> None:
@@ -134,6 +135,8 @@ class InferenceGateway:
         # Miss: evaluate the prefix fresh and snapshot it.
         self._backend.reset()
         tokens = self._backend.tokenize(prefix_text, add_bos=True, special=True)
+        if self._context_length and len(tokens) >= self._context_length:
+            raise ContextOverflowError("The system prompt exceeds the planned context window.")
         self._last_prefix_tokens = tokens
         t0 = time.perf_counter()
         self._backend.eval(tokens)
@@ -141,7 +144,13 @@ class InferenceGateway:
         self._last_prefill_tokens = len(tokens)
         if cache is not None:
             approx = self._kv_bytes_per_token * len(tokens)
-            cache.put(key, len(tokens), self._backend.save_state(), approx)
+            if approx <= cache.capacity_bytes:
+                state = self._backend.save_state()
+                size = getattr(state, "llama_state_size", 0)
+                size += getattr(getattr(state, "scores", None), "nbytes", 0)
+                size += getattr(getattr(state, "input_ids", None), "nbytes", 0)
+                size = max(approx, size)
+                cache.put(key, len(tokens), state, size)
         return PrefixHandle(key=key, n_tokens=len(tokens), cache_hit=False)
 
     # --------------------------------------------------------------- generate
@@ -236,15 +245,21 @@ class InferenceGateway:
 
         pending: list[int] = []      # verified-but-not-yet-emitted tokens
         last_token: int | None = None
-        stop_hit = False
+        cut = -1
+        token_bytes = getattr(backend, "detokenize_bytes", None)
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        marker_prefixes = {m[:n] for m in markers for n in range(1, len(m))}
+        longest = max(map(len, markers), default=0)
 
-        while generated < max_tokens and not stop_hit:
+        while generated < max_tokens:
             if self._cancel:
                 terminal = BoundaryType.CANCELLED
                 break
 
             if not pending:
                 try:
+                    if spec is not None and used_ctx + spec.lookahead + 1 >= self._context_length:
+                        spec = None
                     if spec is not None:
                         try:
                             pending = spec.step(last_token)
@@ -267,13 +282,20 @@ class InferenceGateway:
             last_token = token
             if token in stop_ids:
                 break                                    # FINAL_ANSWER (default)
-            full += backend.detokenize([token])
+            full += decoder.decode(token_bytes([token])) if token_bytes else backend.detokenize([token])
             generated += 1
             used_ctx += 1
 
             # Find the earliest marker, if any; visible text ends there.
-            cut = min((full.find(m) for m in markers if m in full), default=-1)
-            visible = full if cut == -1 else full[:cut]
+            cut = min((pos for m in markers if (pos := full.find(m, emitted)) >= 0), default=-1)
+            end = len(full) if cut < 0 else cut
+            if cut < 0:
+                # A marker can span tokens. Hold only its undecided tail.
+                for size in range(min(longest - 1, len(full)), 0, -1):
+                    if full[-size:] in marker_prefixes:
+                        end -= size
+                        break
+            visible = full[:end]
             if len(visible) > emitted:
                 yield GenerationChunk(BoundaryType.TOKEN, text=visible[emitted:], token_id=token)
                 emitted = len(visible)
@@ -291,6 +313,11 @@ class InferenceGateway:
             if spec is None:
                 backend.accept(token)
 
+        if cut < 0 and terminal != BoundaryType.CANCELLED:
+            full += decoder.decode(b"", final=True)
+            if emitted < len(full):
+                yield GenerationChunk(BoundaryType.TOKEN, text=full[emitted:])
+                emitted = len(full)
         decode_seconds = time.perf_counter() - t_dec
         self.last_stats = GenerationStats(
             prompt_tokens=prompt_tokens,

@@ -237,12 +237,12 @@ def run_setup(console: Console | None = None) -> int:
             name="machine", roots=tuple(roots), files=stats.files_seen,
             chunks=stats.chunks_total,
             indexed_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
-        step.result(f"{stats.files_seen:,} files · {stats.chunks_total:,} chunks "
+        step.result(f"{stats.files_seen:,} file{'s' if stats.files_seen != 1 else ''} · {stats.chunks_total:,} chunks "
                     f"from {', '.join(_short(r) for r in roots)}")
 
     # --- 6. self-tuning ----------------------------------------------------
     with console.step("Self-tuning", index=6, total=TOTAL_STAGES) as step:
-        decisions, reasons = _tune(step, console)
+        decisions, reasons = _tune(step, console, state)
 
         # A measured loss on the GPU sends generation back to the CPU. The
         # device preference is a default, and this is the measurement that is
@@ -265,8 +265,8 @@ def run_setup(console: Console | None = None) -> int:
         # replaced. The tier is pinned explicitly instead, so only the numbers
         # that improved are allowed to move.
         final = plan_session(config=config, profile=profile, record=record,
-                             accelerator_survey=survey, retrieval_available=True,
-                             available_bytes_override=profile.memory.total_bytes,
+                             accelerator_survey=survey, setup_state=state if decisions.get("gpu_offload") is False else None,
+                             retrieval_available=True, available_bytes_override=profile.memory.total_bytes,
                              prefer=answers["model"], max_tier=state.model_tier)
         state.capability_class = final.capability_class
         state.context_length = final.context.context_length
@@ -276,7 +276,10 @@ def run_setup(console: Console | None = None) -> int:
         state.device.measured_prefill_tok_s = measured[1]
         state.features = final.features.as_dict()
         state.features["gpu_offload"] = state.device.kind != "cpu"
-        state.feature_reasons = {**final.features.reasons, **reasons}
+        state.feature_reasons = {**reasons, **final.features.reasons}
+        if answers.get("reranker") == "no":
+            state.features["reranking"] = False
+            state.feature_reasons["reranking"] = "Cross-encoder declined during setup."
         enabled = [name for name, on in state.features.items() if on]
         step.result("enabled: " + (", ".join(enabled) if enabled else "core features only"))
 
@@ -408,18 +411,18 @@ def _provision_models(registry, plan, provisioning, config, answers, step) -> No
                           f"({reranker.size_bytes / 2**20:.0f} MB)…")
         registry.provision_reranker(config.reranker_model_id)
 
-    # The speculative draft is small and only worth fetching if the plan can
-    # actually use it.
-    if plan.features.speculative_decoding:
+    # Keep a small verified fallback available for later sessions with less
+    # free RAM. The same artifact can also serve as a speculative draft.
+    if tier != "XS":
         draft = entry_for_tier("XS")
         if draft and not registry.is_provisioned("XS"):
-            step.progress("downloading the draft model for speculative decoding…")
+            step.progress("downloading the small fallback model…")
         try:
             registry.provision("XS")
         except Exception as exc:      # optional: absence just disables the feature
             console_detail = getattr(step, "progress", None)
             if console_detail:
-                console_detail(f"draft model unavailable ({exc}); "
+                console_detail(f"small fallback unavailable ({exc}); "
                                "speculative decoding will stay off")
 
 
@@ -476,7 +479,9 @@ def _measure_model(plan, record, console) -> tuple[float, float]:
     from inference.engine import InferenceEngine
     from inference.recalibrate import measure_throughput, recalibrate_and_cache
 
-    engine = InferenceEngine(plan)
+    from dataclasses import replace
+
+    engine = InferenceEngine(replace(plan, features=replace(plan.features, speculative_decoding=False)))
     engine.load()
     try:
         stats = measure_throughput(engine.gateway, max_tokens=64)
@@ -496,7 +501,7 @@ def _build_index(roots, plan, provisioning, registry, step):
 
     # Indexing runs before the generation model is resident, so the embedder may
     # use the GPU even when a chat session would keep it on the CPU.
-    encoder_layers = 99 if plan.routing.device_kind != "cpu" else 0
+    encoder_layers = plan.routing.encoder_gpu_layers
     embedder = Embedder(provisioning.embedding_model_id, registry=registry,
                         threads=plan.thread_count, gpu_layers=encoder_layers,
                         device_env=plan.routing.device_env)
@@ -509,12 +514,12 @@ def _build_index(roots, plan, provisioning, registry, step):
         embedder.close()
 
 
-def _tune(step, console) -> tuple[dict[str, bool], dict[str, str]]:
+def _tune(step, console, state) -> tuple[dict[str, bool], dict[str, str]]:
     """Benchmark the optional features and keep only the ones that win here."""
     from benchmark import run_tuning
 
     try:
-        report = run_tuning(index_name="machine", log=step.progress)
+        report = run_tuning(index_name="machine", log=step.progress, state=state)
     except Exception as exc:
         console.detail(f"self-tuning skipped: {type(exc).__name__}: {exc}")
         return {}, {}
@@ -537,7 +542,7 @@ def _print_summary(console: Console, state: SetupState) -> None:
     speed = (f" · {device.measured_decode_tok_s:.0f} tok/s"
              if device.measured_decode_tok_s else "")
     console.say(f"    running   {device.name}{speed}")
-    console.say(f"    knows     {state.index.files:,} files "
+    console.say(f"    knows     {state.index.files:,} file{'s' if state.index.files != 1 else ''} "
                 f"({', '.join(_short(r) for r in state.index.roots)})")
     enabled = [name for name, on in state.features.items() if on]
     if enabled:

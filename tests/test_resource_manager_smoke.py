@@ -173,3 +173,21 @@ if __name__ == "__main__":
             failures += 1
             print(f"FAIL  {fn.__name__}: {exc}")
     raise SystemExit(1 if failures else 0)
+
+
+def test_low_ram_profile_keeps_working_tools_and_scales_up():
+    from profiler.accelerator import AcceleratorSurvey
+
+    tiers = []
+    for gib, cores in ((4, 2), (8, 4), (64, 16)):
+        profile = dataclasses.replace(
+            _PROFILE, memory=dataclasses.replace(_PROFILE.memory, total_bytes=gib * GIB),
+            cpu=dataclasses.replace(_PROFILE.cpu, physical_cores=cores))
+        plan = plan_session(profile=profile, record=_RECORD,
+                            available_bytes_override=int(gib * GIB * 0.8),
+                            persist_provisioning=False, accelerator_survey=AcceleratorSurvey())
+        assert plan.features.web_access and plan.features.code_execution
+        assert plan.generation.fits_generation_budget and plan.thread_count <= cores
+        assert plan.context.kv_footprint_bytes <= plan.context.kv_budget_bytes
+        tiers.append(plan.generation.params_b)
+    assert tiers[0] < tiers[-1]

@@ -40,7 +40,7 @@ _THREAD_PCT = 0.75
 
 def _budget_assumptions(profile: CapabilityProfile) -> BudgetAssumptions:
     ram_gib = profile.memory.total_bytes / GIB
-    reserve = max(_RESERVE_FLOOR_GIB, _RESERVE_PCT * ram_gib)
+    reserve = max(min(_RESERVE_FLOOR_GIB, ram_gib / 2), _RESERVE_PCT * ram_gib)
     assistant = max(0.0, ram_gib - reserve)
     generation = _GENERATION_FRACTION * assistant
     return BudgetAssumptions(

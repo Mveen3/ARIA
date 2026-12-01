@@ -25,6 +25,8 @@ Binary formats (images, video, archives, executables) are never opened.
 
 from __future__ import annotations
 
+from runtime.privacy import is_secret_path
+
 import hashlib
 import json
 import os
@@ -178,7 +180,7 @@ def supported_extensions(*, pdf: bool = True) -> set[str]:
 
 def is_indexable(path: Path, *, pdf: bool = True) -> bool:
     """True if this file's format is one we can turn into useful text."""
-    if _GENERATED_NAMES.search(path.name):
+    if is_secret_path(path, resolve=False) or _GENERATED_NAMES.search(path.name):
         return False
     suffix = path.suffix.lower()
     if suffix in supported_extensions(pdf=pdf):
@@ -187,7 +189,7 @@ def is_indexable(path: Path, *, pdf: bool = True) -> bool:
 
 
 def _skip_dir(name: str, full: str, extra_skips: tuple[str, ...]) -> bool:
-    if name in SKIP_DIRS:
+    if name in SKIP_DIRS or is_secret_path(full, resolve=False):
         return True
     if full.startswith(SKIP_PREFIXES):
         return True
@@ -211,6 +213,7 @@ def iter_source_files(
     exclude: tuple[str, ...] = (),
     max_bytes: int = MAX_FILE_BYTES,
     include_hidden: bool = True,
+    all_formats: bool = False,
 ):
     """Yield indexable files under ``root``, pruning noise directories.
 
@@ -220,8 +223,10 @@ def iter_source_files(
     regardless.
     """
     root = Path(root).expanduser()
+    if is_secret_path(root) or root.is_symlink():
+        return
     if root.is_file():
-        if is_indexable(root, pdf=pdf) and _size_ok(root, max_bytes):
+        if (all_formats or is_indexable(root, pdf=pdf)) and _size_ok(root, max_bytes):
             yield root
         return
 
@@ -237,7 +242,7 @@ def iter_source_files(
             path = Path(dirpath) / name
             if path.is_symlink():
                 continue
-            if not is_indexable(path, pdf=pdf):
+            if is_secret_path(path, resolve=False) or (not all_formats and not is_indexable(path, pdf=pdf)):
                 continue
             if not _size_ok(path, max_bytes):
                 continue
@@ -254,6 +259,8 @@ def _size_ok(path: Path, max_bytes: int) -> bool:
 def extract(path: Path) -> ExtractedDoc | None:
     """Extract one file into normalized text + metadata, or None if unreadable."""
     path = Path(path)
+    if is_secret_path(path):
+        return None
     ext = path.suffix.lower()
     try:
         if ext in PDF_EXTENSIONS:

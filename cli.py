@@ -43,7 +43,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     from interface.api import LoopbackOnlyError, serve
 
     console = Console(verbose=args.verbose)
-    session = _build_session(console)
+    session = _build_session(console, offline=args.offline)
     if session is None:
         return 2
 
@@ -52,7 +52,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         console.say("")
         console.say(f"  ARIA is running at  {url}")
         console.say(f"  {status['model']['name']} on {status['device']['generation']} · "
-                    f"{status['index']['files']:,} files indexed")
+                    f"{status['index']['files']:,} file{'s' if status['index']['files'] != 1 else ''} indexed")
         console.say("  Press Ctrl-C to stop.")
         console.say("")
 
@@ -73,7 +73,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
     from interface.repl import run_repl
 
     console = Console(verbose=args.verbose)
-    session = _build_session(console)
+    session = _build_session(console, offline=args.offline)
     if session is None:
         return 2
     return run_repl(session, verbose=args.verbose)
@@ -99,7 +99,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     console.say(f"  Running on         {device.name} "
                 f"({'all layers' if device.gpu_layers >= 999 else f'{device.gpu_layers} layers'}"
                 f" · {speed})")
-    console.say(f"  Index              {state.index.files:,} files · "
+    console.say(f"  Index              {state.index.files:,} file{'s' if state.index.files != 1 else ''} · "
                 f"{state.index.chunks:,} chunks")
     console.say(f"                     {', '.join(state.index.roots)}")
     console.say("  Features")
@@ -115,16 +115,21 @@ def cmd_status(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------------- #
 # shared                                                                      #
 # --------------------------------------------------------------------------- #
-def _build_session(console: Console):
+def _build_session(console: Console, *, offline: bool = False):
     """Load the session, reporting the two failures a user can actually fix."""
     from inference.registry import IntegrityError, NotProvisionedError
+    from resource_manager.degradation import CannotFitError
     from interface.session import AriaSession, SetupRequiredError
 
     console.say("")
     with console.step("Starting ARIA") as step:
         step.progress("loading the model and index…")
         try:
-            session = AriaSession(refresh_progress=step.progress)
+            session = AriaSession(refresh_progress=step.progress, offline=offline)
+        except CannotFitError as exc:
+            step.fail("insufficient memory")
+            console.error(str(exc))
+            return None
         except SetupRequiredError as exc:
             step.fail("not set up yet")
             console.say("")
@@ -185,6 +190,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     chat = sub.add_parser("chat", help="Talk to ARIA in the terminal instead.")
     chat.add_argument("-v", "--verbose", action="store_true", help=argparse.SUPPRESS)
+    for frontend in (run, chat):
+        frontend.add_argument("--offline", action="store_true", help="Disable web search and page fetch.")
     chat.set_defaults(func=cmd_chat)
 
     status = sub.add_parser("status", help="Show what setup decided.")

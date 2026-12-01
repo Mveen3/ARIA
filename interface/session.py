@@ -27,6 +27,7 @@ import queue
 import threading
 import uuid
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -42,7 +43,7 @@ from resource_manager.config import default_config
 from resource_manager.planner import plan_provisioning, plan_session
 from resource_manager.watchdog import MemoryWatchdog, WatchdogAction
 from runtime import paths
-from runtime.state import SetupState, load_state
+from runtime.state import DeviceChoice, SetupState, load_state
 
 # Keep the conversation bounded so it cannot outgrow the planned context window.
 # Expressed as a fraction of the context — no absolute constant.
@@ -84,12 +85,14 @@ class AriaSession:
         allow_exec: bool | None = None,
         allow_write: bool | None = None,
         ground: bool = True,
+        offline: bool = False,
         require_setup: bool = True,
         refresh_index: bool = True,
         refresh_progress=lambda msg: None,
     ):
         self._lock = threading.Lock()
         self._busy = False
+        self._turn_cancelled = threading.Event()
         self.history: list[tuple[str, str]] = []
         self._pending: dict[str, _PendingApproval] = {}
         self._pending_lock = threading.Lock()
@@ -100,9 +103,9 @@ class AriaSession:
             raise SetupRequiredError(
                 "ARIA has not been set up on this machine yet. Run:  python cli.py setup")
 
-        self.profile = profile_host()
+        self.profile = profile_host(run_bandwidth_probe=False)
         self.record = calibrate_host(profile=self.profile, run_sustained_load=False)
-        self.config = default_config()
+        self.config = default_config().with_overrides(allow_web_access=not offline)
 
         index_name = index_name or (self.state.index.name if self.state else "machine")
         self.index_name = index_name
@@ -112,7 +115,33 @@ class AriaSession:
 
         # Inference, on the device setup selected.
         self.engine = InferenceEngine(self.session_plan)
-        self.metadata = self.engine.load()
+        try:
+            self.metadata = self.engine.load()
+        except (MemoryError, OSError, ValueError, RuntimeError) as exc:
+            from inference.registry import IntegrityError, NotProvisionedError
+
+            if self.session_plan.routing.device_kind == "cpu" or isinstance(exc, (IntegrityError, NotProvisionedError)):
+                raise
+            self.engine.close()
+            reason = f"GPU model load failed ({type(exc).__name__}). Using the CPU."
+            cpu_state = replace(self.state or SetupState(), device=DeviceChoice(note=reason),
+                                model_tier=self.session_plan.generation.tier)
+            self.session_plan = self._plan_for_available_models(cpu_state)
+            self.engine = InferenceEngine(self.session_plan)
+            self.metadata = self.engine.load()
+        features = self.session_plan.features
+        if features.speculative_decoding and self.engine.gateway.speculative_stats is None:
+            features = replace(features, speculative_decoding=False, reasons={
+                **features.reasons, "speculative_decoding": "No compatible draft loaded for this session."})
+        if features.reranking:
+            from inference.manifest import entry_for_reranker
+            from inference.registry import ModelRegistry
+
+            entry = entry_for_reranker(self.config.reranker_model_id)
+            if not entry or not ModelRegistry().local_path(entry).is_file():
+                features = replace(features, reranking=False, reasons={
+                    **features.reasons, "reranking": "Cross-encoder unavailable. Using index scores."})
+        self.session_plan = replace(self.session_plan, features=features)
 
         # Bring the index up to date with the machine as it is right now, then
         # build the retriever on the result. Order matters: the retriever loads
@@ -151,6 +180,9 @@ class AriaSession:
 
     # ----------------------------------------------------------------- turns
     def ask_stream(self, query: str) -> Iterator[dict]:
+        yield from self._turn_events(query)
+
+    def _turn_events(self, query: str, completed=None) -> Iterator[dict]:
         """Run one turn, yielding events. Thread-safe: one turn at a time.
 
         The orchestrator runs on a worker thread so that an approval request can
@@ -160,6 +192,7 @@ class AriaSession:
             if self._busy:
                 raise SessionBusyError("A turn is already in flight; cancel it first.")
             self._busy = True
+            self._turn_cancelled.clear()
 
         events: queue.Queue = queue.Queue()
         self._events = events
@@ -186,25 +219,35 @@ class AriaSession:
             while True:
                 event = events.get()
                 if event is done:
+                    if completed is not None:
+                        try:
+                            completed.append(self.orchestrator.last_result)
+                        except RuntimeError:
+                            pass
                     break
                 yield event
         finally:
-            self._deny_all_pending()
-            thread.join(timeout=5)
-            self._events = None
-            self._busy = False
+            if thread.is_alive():
+                self.cancel()
+            # The native model belongs to this worker until it actually exits.
+            thread.join()
+            with self._lock:
+                self._events = None
+                self._busy = False
 
     def ask(self, query: str) -> dict:
-        events = list(self.ask_stream(query))
-        errors = [e for e in events if e["type"] == "error"]
-        if errors:
-            return {"answer": "", "stopped_reason": "aborted", "task_profile": "",
-                    "steps": [], "grounded_on": [], "error": errors[-1]["message"]}
-        try:
-            result = self.orchestrator.last_result
-        except RuntimeError as exc:
-            return {"answer": "", "stopped_reason": "incomplete", "task_profile": "",
-                    "steps": [], "grounded_on": [], "error": str(exc)}
+        completed, grounded = [], []
+        error = ""
+        for event in self._turn_events(query, completed):
+            if event["type"] == "error":
+                error = event["message"]
+            elif event["type"] == "grounding":
+                grounded.append(event["sources"])
+        if error or not completed:
+            return {"answer": "", "stopped_reason": "aborted" if error else "incomplete",
+                    "task_profile": "", "steps": [], "grounded_on": grounded,
+                    "error": error or "The turn did not finish."}
+        result = completed[0]
         return {
             "answer": result.answer,
             "stopped_reason": result.stopped_reason,
@@ -214,7 +257,7 @@ class AriaSession:
                  "observation": s.observation}
                 for s in result.steps
             ],
-            "grounded_on": [e["sources"] for e in events if e["type"] == "grounding"],
+            "grounded_on": grounded,
         }
 
     def _supervised_turn(self, query: str) -> Iterator[dict]:
@@ -241,7 +284,11 @@ class AriaSession:
                 if cache:
                     cache.evict_all()
                 dropped = self._trim_history(aggressive=True)
-                self.watchdog.rebaseline(_available_bytes())
+                available = _available_bytes()
+                if self.watchdog.critically_low(available):
+                    yield {"type": "error", "message": "Free memory is still critically low after reclaiming caches. Close an application and retry."}
+                    return
+                self.watchdog.rebaseline(available)
                 yield {"type": "watchdog", "action": "replan",
                        "reason": decision.reason, "dropped_turns": dropped}
             elif decision.action == WatchdogAction.ABORT_TURN:
@@ -268,12 +315,16 @@ class AriaSession:
             self.history.append((query, answer or result.answer))
 
     def cancel(self) -> None:
+        self._turn_cancelled.set()
         self._deny_all_pending()
         self.orchestrator.cancel()
 
     def reset(self) -> None:
         """Clear conversation state (keeps the loaded model)."""
-        self.history.clear()
+        with self._lock:
+            if self._busy:
+                raise SessionBusyError("Wait for the current turn to finish before resetting.")
+            self.history.clear()
 
     # -------------------------------------------------------------- approvals
     def _request_approval(self, action: Action, verdict: Verdict) -> bool:
@@ -290,6 +341,8 @@ class AriaSession:
         payload["id"] = request_id
         pending = _PendingApproval(payload)
         with self._pending_lock:
+            if self._turn_cancelled.is_set():
+                return False
             self._pending[request_id] = pending
         events.put({"type": "approval_request", **payload})
         answered = pending.event.wait(timeout=_APPROVAL_TIMEOUT_S)
@@ -304,10 +357,10 @@ class AriaSession:
         """Answer a pending approval. Returns False if there was nothing to answer."""
         with self._pending_lock:
             pending = self._pending.get(request_id)
-        if pending is None:
-            return False
-        pending.resolve(approved)
-        return True
+            if pending is None or pending.event.is_set():
+                return False
+            pending.resolve(approved)
+            return True
 
     def pending_approvals(self) -> list[dict]:
         with self._pending_lock:
@@ -348,30 +401,25 @@ class AriaSession:
         self.history = list(reversed(kept))
 
     # ---------------------------------------------------------------- plan
-    def _plan_for_available_models(self):
-        """Resolve the Session Plan, then make sure its model is actually here.
-
-        The plan floats with free memory, which is right for context length and
-        features and wrong for model choice: a machine that is momentarily busy
-        would degrade to a tier nobody downloaded, and startup would fail with
-        "not provisioned" on a machine that is perfectly well provisioned. So a
-        degraded tier is only accepted if it exists on disk; otherwise the plan
-        is re-resolved against total memory, which reproduces what setup chose.
-        """
+    def _plan_for_available_models(self, setup_state=None):
+        """Choose a provisioned tier that fits the current memory budget."""
+        from inference.manifest import GENERATION_MODELS
         from inference.registry import ModelRegistry
+        from retrieval.store import IndexStore
 
-        plan = plan_session(profile=self.profile, record=self.record,
-                            setup_state=self.state, retrieval_available=True)
+        setup_state = setup_state or self.state
+        has_index = IndexStore(self.index_name).exists()
+        plan = plan_session(config=self.config, profile=self.profile, record=self.record,
+                            setup_state=setup_state, retrieval_available=has_index)
         registry = ModelRegistry()
         if registry.is_provisioned(plan.generation.tier):
             return plan
-        recorded = self.state.model_tier if self.state else ""
-        if not recorded or not registry.is_provisioned(recorded):
-            return plan            # nothing better available; let load() report it
-        return plan_session(
-            profile=self.profile, record=self.record, setup_state=self.state,
-            retrieval_available=True, max_tier=recorded,
-            available_bytes_override=self.profile.memory.total_bytes)
+        tiers = list(GENERATION_MODELS)
+        for tier in reversed(tiers[:tiers.index(plan.generation.tier)]):
+            if registry.is_provisioned(tier):
+                return plan_session(config=self.config, profile=self.profile, record=self.record,
+                                    retrieval_available=has_index, setup_state=setup_state, max_tier=tier)
+        return plan
 
     # ------------------------------------------------------------- context
     def _search_roots(self) -> tuple[str, ...]:
@@ -489,7 +537,7 @@ class AriaSession:
         routing = self.session_plan.routing
         embedder = Embedder(self.provisioning_plan.embedding_model_id,
                             threads=self.session_plan.thread_count,
-                            gpu_layers=99 if routing.device_kind != "cpu" else 0,
+                            gpu_layers=routing.encoder_gpu_layers,
                             device_env=routing.device_env)
         try:
             stats = ingest_paths(roots, plan=self.provisioning_plan, store=store,
@@ -500,7 +548,7 @@ class AriaSession:
             embedder.close()
 
         # Keep the recorded counts honest; `status` reads them.
-        if self.state is not None and stats.chunks_total:
+        if self.state is not None:
             self.state.index.files = stats.files_seen
             self.state.index.chunks = stats.chunks_total
         return {
@@ -526,7 +574,12 @@ class AriaSession:
         # Encoders share the generation device: their working set is small, and
         # a query embedding on the GPU is the difference between a retrieval that
         # feels instant and one that does not.
-        encoder_layers = 99 if routing.device_kind != "cpu" else 0
+        from resource_manager.features import expansion_tokens
+
+        encoder_layers = routing.encoder_gpu_layers
+        speed = self.session_plan.generation.est_decode_tok_s
+        candidates = min(self.config.retrieval_candidates,
+                         max(self.config.final_chunk_count, self.session_plan.thread_count * (6 if encoder_layers else 2)))
         try:
             return Retriever(
                 store, self.provisioning_plan,
@@ -535,7 +588,8 @@ class AriaSession:
                                   gpu_layers=encoder_layers,
                                   device_env=routing.device_env),
                 rerank_enabled=features.reranking,
-                candidates=self.config.retrieval_candidates,
+                candidates=candidates, threads=self.session_plan.thread_count,
+                expansion_tokens=expansion_tokens(speed),
                 final_k=self.config.final_chunk_count, rrf_k=self.config.rrf_k,
                 hyde_enabled=features.hyde, multi_hop_enabled=features.multi_hop,
                 gateway=self.engine.gateway,
@@ -546,6 +600,9 @@ class AriaSession:
             return None
 
     def close(self) -> None:
+        self.orchestrator.close()
+        if self.retriever:
+            self.retriever.close()
         self.engine.close()
 
 

@@ -80,6 +80,9 @@ class MemoryWatchdog:
         """Adopt a new steady-state reading, e.g. after loading or a re-plan."""
         self._baseline_available = max(1, available_bytes)
 
+    def critically_low(self, available_bytes: int) -> bool:
+        return 0 < available_bytes < self._t.abort_turn_at * self._budget.assistant_budget_bytes
+
     def assess(self, available_bytes: int) -> WatchdogDecision:
         """Decide the escalation action for a live ``available_bytes`` reading."""
         b = max(1, self._budget.assistant_budget_bytes)

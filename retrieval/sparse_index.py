@@ -63,7 +63,7 @@ class SparseIndex:
     # ------------------------------------------------------------------ load
     def load(self) -> None:
         data = json.loads((self._dir / _FILE).read_text(encoding="utf-8"))
-        self._postings = {t: [tuple(x) for x in pl] for t, pl in data["postings"].items()}
+        self._postings = data["postings"]
         self._doc_len = data["doc_len"]
         self._live = data["live"]
         self._avg_len = data["avg_len"]

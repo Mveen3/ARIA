@@ -37,26 +37,23 @@ permissions on this directory"*, and it goes and finds out rather than guessing.
 
 ## Requirements
 
-- Linux, Python 3.11, and [conda](https://docs.conda.io/)
-- At least 4 CPU cores and 8 GB of RAM
+- Linux, Python 3.11 or 3.12, and [conda](https://docs.conda.io/)
+- 8 GB of RAM is recommended. Small CPU-only configurations can use the XS tier when weights and context fit available RAM.
 - A GPU is optional. ARIA uses one if a Vulkan or CUDA build of `llama.cpp` is
-  installed — see [Installing a GPU build](#installing-a-gpu-build). On a
-  6-core laptop with a 4 GB discrete GPU that is the difference between 12
-  and 64 tokens/second.
-- Roughly 3 GB of disk for the default model set and the index
+  installed. See [Installing a GPU build](#installing-a-gpu-build).
+- Free disk for the selected model tiers, encoders and index. The 3B model alone takes about 1.8 GiB.
 
 ## Install
 
 ```bash
 git clone https://github.com/Mveen3/ARIA
-cd aria
+cd ARIA
 
-conda env create -f environment.yml
-conda activate aria
+conda activate ml
+conda install numpy psutil pypdf pytest llama-cpp-python
 ```
 
-`environment.yml` is the entire dependency manifest. There is no install step —
-ARIA runs from its own directory.
+Run from the checkout. If a package is unavailable in the default channel, try Conda Forge for that package. The same runtime dependencies are listed in `environment.yml`.
 
 ## Quick start
 
@@ -79,10 +76,7 @@ runs unattended for a few minutes.
   6/6  Self-tuning           ✓ enabled: reranking, hyde, multi_hop, code_execution, web_access, gpu_offload
 ```
 
-**You can keep using the laptop during setup.** Every capacity decision comes
-from *installed* hardware — total RAM, total VRAM, core count — which are
-constants. Measurement takes the best of several timed runs, so interference can
-only be discarded, never baked in.
+Setup profiles installed hardware and measures local inference speed. Other workloads can affect the measurement. Each session checks available memory again before loading its models.
 
 ### The three questions
 
@@ -123,7 +117,7 @@ ARIA has three sources of truth and picks between them per question.
 > *"What's using all my disk space?"*
 > *"Did anything fail to start at boot?"*
 
-**The web** — when the answer depends on something specific and current.
+**Public research** starts automatically for recognized troubleshooting symptoms and public topics. For example, “Why is my laptop screen flickering?” starts a search for `flickering laptop screen`. ARIA checks display state locally while the lookup runs. The local model compares the returned excerpts with its own reasoning and includes the URLs it checked. On an outage or a weak match it can still answer from local knowledge.
 > *"Is there a known bug with kernel 7.0 and this NVIDIA driver?"*
 > *"What does this error from systemd-resolved mean?"*
 
@@ -143,8 +137,7 @@ classified before it runs:
 | **confirm** | you see the exact command and approve it | `apt install`, `systemctl restart`, `rm ~/scratch`, any write outside the workspace, anything as root |
 | **block** | refused; the command is printed for you to run yourself | `rm -rf /`, `mkfs`, `dd` to a disk, writes to `/boot` or `/etc/passwd`, `curl … \| sh` |
 
-A command is *safe* only if every program in it is on the read-only allowlist —
-anything unrecognised asks first. Privilege wrappers are unwrapped, so
+Automatic shell execution is limited to recognized diagnostic commands and argument forms. Other commands require approval. Privilege wrappers are unwrapped, so
 `sudo rm -rf /usr/lib` is judged on the `rm`, not the `sudo`.
 
 In the browser an approval appears as a card with the exact command; in the
@@ -179,9 +172,9 @@ covered — `rm` run through `run_shell` is a real `rm`.
 | `run_shell` | run a shell command | read-only no; anything else yes |
 | `run_code` | run Python | pure computation no; anything touching the system yes |
 | `write_file`, `delete_file` | change files | yes, unless inside ARIA's workspace |
-| `web_search`, `web_fetch` | look things up online | no |
+| `web_search`, `web_fetch` | search public sources and read pages | automatic for recognized public terms, exact preview for additional searches or URLs |
 
-`system_report` topics: `overview`, `cpu`, `memory`, `disk`, `gpu`, `network`,
+`system_report` topics: `display`, `overview`, `cpu`, `memory`, `disk`, `gpu`, `network`,
 `wifi`, `services`, `logs`, `boot-logs`, `packages`, `battery`, `temperature`,
 `processes`, `startup`.
 
@@ -194,6 +187,7 @@ that is where things land.
 ```bash
 python cli.py run       # browser chat (default)
 python cli.py chat      # the same assistant in the terminal
+python cli.py run --offline  # disable the web tools for the session
 python cli.py status    # what setup chose, without loading the model
 ```
 
@@ -236,6 +230,8 @@ curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 devices it actually registered, then prefers a discrete GPU, falls back to the
 integrated one, and only then to the CPU. How many layers fit is arithmetic
 against installed VRAM, not a guess.
+
+**File search adapts independently from chat.** Query expansion uses a shorter token budget on slower hardware. The reranking shortlist scales with the available threads and encoder placement. When dense query encoding fails, the index can use BM25 keyword search. Multi-part questions with explicit clauses can still use multiple searches when model-based decomposition is disabled.
 
 **It enables features it can afford.** Reranking, HyDE, multi-hop retrieval,
 speculative decoding, code execution and web access are each resolved from the
@@ -293,61 +289,24 @@ filesystem and find it immediately.
 
 ## Installing a GPU build
 
-`environment.yml` installs the portable **CPU** wheel of `llama-cpp-python`. It
-works on every machine and is the right default, but it exposes no GPU, so ARIA
-runs on the CPU regardless of what hardware is present. Setup detects this and
-tells you.
+Setup reports the device that the installed llama.cpp backend can use. On this Linux RTX 3050 system, the default Conda channel supplied `llama-cpp-python` 0.3.16 and the CUDA 12.4 build of `llama.cpp`. Both generation and the encoders use that runtime.
 
-Re-run `python cli.py setup` afterwards so ARIA re-measures and re-selects.
-
-### CUDA (NVIDIA only)
-
-Prebuilt, so this is one command:
+Run `conda list llama` in the active `ml` environment to inspect the build. If your NVIDIA driver supports CUDA and the solver selected a CPU build, request the CUDA variant available for your platform:
 
 ```bash
-pip install llama-cpp-python --force-reinstall --no-deps \
-  --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu124
+conda activate ml
+conda install llama-cpp-python 'llama.cpp=*=cuda*'
+python cli.py setup
 ```
 
-### Vulkan (any vendor: NVIDIA, AMD, Intel)
-
-No prebuilt wheels exist, so it has to be compiled. Everything needed comes from
-conda — no system packages. Build in a *separate* environment so a failed build
-cannot damage the one ARIA runs in:
-
-```bash
-conda create -n aria-vkbuild -c conda-forge python=3.11 pip cmake ninja \
-    shaderc spirv-headers spirv-tools vulkan-loader
-
-# conda-forge's vulkan-headers lag current llama.cpp, so fetch the Khronos
-# headers matching your loader instead:
-curl -sL https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.313.tar.gz \
-  | tar xz -C /tmp
-
-VK=$CONDA_PREFIX_BASE/envs/aria-vkbuild
-HDR=/tmp/Vulkan-Headers-1.4.313
-mkdir -p /tmp/vkinc && ln -sf $VK/include/spirv /tmp/vkinc/spirv
-
-CMAKE_BUILD_PARALLEL_LEVEL=3 FORCE_CMAKE=1 \
-CMAKE_ARGS="-DGGML_VULKAN=ON -DVulkan_INCLUDE_DIR=$HDR/include \
-  -DVulkan_LIBRARY=$VK/lib/libvulkan.so -DCMAKE_PREFIX_PATH=$VK \
-  -DSPIRV-Headers_DIR=$VK/share/cmake/SPIRV-Headers -DCMAKE_CXX_FLAGS=-I/tmp/vkinc" \
-  $VK/bin/pip wheel llama-cpp-python==0.3.34 --no-binary llama-cpp-python \
-  -w /tmp/vkwheel --no-deps
-
-conda activate aria
-pip install /tmp/vkwheel/*.whl --force-reinstall --no-deps
-```
-
-`CMAKE_BUILD_PARALLEL_LEVEL` is capped because the build is RAM-hungry. Keep the
-resulting wheel — reinstalling it later needs no rebuild.
+AMD and Intel GPUs need a backend that exposes them, such as a Vulkan-enabled llama.cpp build compatible with the Python bindings. CPU inference is available when the installed backend exposes no usable accelerator. Run setup again after changing the backend so ARIA can measure the available devices.
 
 ## Troubleshooting
 
 Run any command with `-v` to see the detail behind each stage.
 
 **"This machine has a GPU … but the installed llama-cpp-python cannot use it."**
-You have the CPU-only wheel. See [Installing a GPU build](#installing-a-gpu-build).
+Check the installed backend variant and your GPU driver. See [Installing a GPU build](#installing-a-gpu-build).
 
 **Setup picked a smaller model than expected.** `python cli.py status` shows the
 measured decode rate and the reason. Setup steps down a tier when measured speed
@@ -376,9 +335,8 @@ indexing are reused.
   truth; the prose around them is a summary by a small model.
 - Long conversations lose the oldest turns first to stay inside the context
   window. When the prompt is trimmed you will see a `trimmed` line in the trace.
-- Web search uses key-free providers (DuckDuckGo, Mojeek, Stack Exchange,
-  Wikipedia) and falls through them in order. If all are blocked on your network
-  the tool says so rather than inventing an answer.
+- Web search uses key-free providers (DuckDuckGo, Bing RSS, Mojeek, Stack Exchange,
+  Wikipedia). Definitions can use attributed summaries, and technical questions can use accepted Stack Exchange answers. Source relevance, model accuracy and provider availability still vary.
 
 ## Privacy
 
@@ -387,16 +345,9 @@ locally: the model, the index, the conversation. No third-party cloud API is
 used for inference or embedding, so there is no provider that could log a
 prompt, and nothing to configure wrongly.
 
-Exactly two things leave the machine, both only when you ask for them:
+Setup downloads model files from Hugging Face and verifies their pinned SHA-256 hashes. During an automatic lookup, a search provider sees a short query assembled from a fixed public vocabulary and the connection’s IP address. ARIA may open public result pages. File excerpts, diagnostic output and conversation history stay in local inference.
 
-- **Model downloads during setup** — from Hugging Face, verified against pinned
-  SHA-256 hashes, then never contacted again.
-- **Web searches**, when the assistant looks something up. A search sends the
-  query and nothing else: no file contents, no system state, no conversation
-  history. It behaves like typing that query into a search box yourself.
-
-Answering from your files never involves the network — retrieval, embedding and
-generation all happen on this machine.
+For wider public topics or a model-proposed lookup, ARIA shows the exact search text or URL for approval. Use `--offline` with `run` or `chat` to disable the web tools. Shell commands and Python you explicitly approve still run with your account’s permissions, including its network access.
 
 ## Development
 

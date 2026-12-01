@@ -74,6 +74,10 @@ class PrefixKVCache:
         self._bytes = 0
 
     @property
+    def capacity_bytes(self) -> int:
+        return self._capacity
+
+    @property
     def resident_bytes(self) -> int:
         return self._bytes
 

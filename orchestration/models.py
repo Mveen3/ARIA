@@ -28,6 +28,7 @@ class ToolResult:
     ok: bool
     content: str
     error: str = ""
+    refused: bool = False
 
     def observation(self, limit: int = 2000) -> str:
         body = self.content if self.ok else f"ERROR: {self.error}"

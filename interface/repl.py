@@ -127,7 +127,8 @@ def _ask_approval(session: AriaSession, ev: dict) -> None:
     come from here; anything other than an explicit yes is a refusal.
     """
     print(f"\n{YELLOW}  ⚠ approval needed — {ev['reason']}{RESET}")
-    for line in (ev.get("preview") or ev.get("command", "")).splitlines()[:12]:
+    print("    " + ev.get("summary", ""))
+    for line in (ev.get("preview") or ev.get("command", "")).splitlines():
         print(f"    {line}")
     try:
         answer = input("  run it? [y/N] ").strip().lower()

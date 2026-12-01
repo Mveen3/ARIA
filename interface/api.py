@@ -33,6 +33,7 @@ import json
 import secrets
 import sys
 import threading
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -108,12 +109,14 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _read_json(self) -> dict:
-        length = int(self.headers.get("Content-Length") or 0)
-        if not length:
-            return {}
         try:
-            return json.loads(self.rfile.read(length).decode("utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError):
+            length = int(self.headers.get("Content-Length") or 0)
+            if not 0 < length <= 2**20:
+                self.close_connection = True
+                return {}
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            return payload if isinstance(payload, dict) else {}
+        except (ValueError, UnicodeDecodeError):
             return {}
 
     def _local_origin(self) -> bool:
@@ -160,8 +163,8 @@ class _Handler(BaseHTTPRequestHandler):
 
         if path == "/api/ask":
             payload = self._read_json()
-            q = (payload.get("query") or "").strip()
-            if not q:
+            q = payload.get("query")
+            if not isinstance(q, str) or not (q := q.strip()):
                 return self._send_json({"error": "missing 'query'"}, 400)
             try:
                 return self._send_json(self.session.ask(q))
@@ -169,8 +172,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send_json({"error": str(exc)}, 409)
         if path == "/api/ask/stream":
             payload = self._read_json()
-            q = (payload.get("query") or "").strip()
-            if not q:
+            q = payload.get("query")
+            if not isinstance(q, str) or not (q := q.strip()):
                 return self._send_json({"error": "missing 'query'"}, 400)
             return self._stream_answer(q)
         if path == "/api/approve":
@@ -178,9 +181,11 @@ class _Handler(BaseHTTPRequestHandler):
             # flight on another thread. Arrives as its own request precisely so
             # it can be served while the streaming response is blocked.
             payload = self._read_json()
-            request_id = (payload.get("id") or "").strip()
-            approved = bool(payload.get("approved"))
-            if not request_id:
+            request_id = payload.get("id")
+            approved = payload.get("approved")
+            if type(approved) is not bool:
+                return self._send_json({"error": "approved must be true or false"}, 400)
+            if not isinstance(request_id, str) or not (request_id := request_id.strip()):
                 return self._send_json({"error": "missing 'id'"}, 400)
             if not self.session.resolve_approval(request_id, approved):
                 return self._send_json(
@@ -191,7 +196,10 @@ class _Handler(BaseHTTPRequestHandler):
             self.session.cancel()
             return self._send_json({"cancelled": True})
         if path == "/api/reset":
-            self.session.reset()
+            try:
+                self.session.reset()
+            except SessionBusyError as exc:
+                return self._send_json({"error": str(exc)}, 409)
             return self._send_json({"reset": True})
         if path == "/api/reprovision":
             return self._send_json(self.session.reprovision())
@@ -210,12 +218,13 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
 
         try:
-            for ev in self.session.ask_stream(query):
-                emit(ev)
+            with closing(self.session.ask_stream(query)) as stream:
+                for ev in stream:
+                    emit(ev)
         except SessionBusyError as exc:
             emit({"type": "error", "message": str(exc)})
         except (BrokenPipeError, ConnectionResetError):
-            self.session.cancel()          # client vanished → stop generating
+            # Closing this stream cancels its own worker before releasing it.
             return
         except Exception as exc:
             emit({"type": "error", "message": f"{type(exc).__name__}: {exc}"})

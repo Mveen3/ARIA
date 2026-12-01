@@ -12,8 +12,7 @@ that owns them and never leave it. This is an architectural constraint, not a
 configuration flag: no code path sends a prompt, a document or an embedding to a
 remote service, because the tree contains no inference-provider client to call.
 That is a stronger guarantee than a privacy setting that merely defaults to on.
-The one outbound HTTP client in the system (`orchestration/web_tools.py`) talks
-only to search engines, and only with a query string.
+Public research uses `orchestration/web_tools.py` for public search APIs and bounded page reads.
 
 **Measure the machine, then use all of it.** Every consequential decision —
 which device runs the model, which model, how long a context, which optional
@@ -28,10 +27,7 @@ on a 32 GiB workstation. A privacy guarantee that produced an unusably slow
 assistant would be abandoned within a week, so the resource engineering
 described below is what makes the privacy guarantee survivable in daily use.
 
-Only two flows cross the network, both user-initiated: model downloads during
-setup (Hugging Face, pinned SHA-256 — §8, *Model registry*) and web search as an
-explicit tool (§11), which sends the query alone — never file contents, system
-state or history.
+Setup fetches hash-pinned model artifacts. At answer time, a single web worker can search from a fixed vocabulary derived from the current question. The turn worker collects local diagnostics and starts local inference concurrently. Additional queries and URLs go through approval. Public excerpts enter a synthesis pass with tool execution disabled. The `--offline` option removes the web tools from the session.
 
 This document describes the system as it is. It assumes you have read the
 [README](../README.md) and want the engineering underneath.
@@ -213,8 +209,8 @@ Every memory value derives from a fraction of a detected total. No absolute
 constant appears in core logic.
 
 ```
-reserve   = max(4 GB, 25% of RAM)          left for the OS and your apps
-B         = available − reserve            the assistant's budget
+reserve   = max(min(4 GB, RAM / 2), 25% of RAM)          left for the OS and your apps
+B         = min(available, total − reserve)            the assistant's budget
   generation      60% of B                 model weights and runtime buffers
   KV cache        22% of B                 the context working set
   encoder         10% of B                 embedder and reranker
@@ -237,7 +233,7 @@ reason — which is what `cli.py status` prints.
 |---|---|
 | cross-encoder reranking | the encoder budget fits alongside the model, and one is pinned |
 | speculative decoding | draft + target both fit the generation budget |
-| HyDE, multi-hop | measured decode makes an extra 64-token pass cost < 2.5 s |
+| HyDE, multi-hop | 12–64 expansion tokens, scaled to decode speed and subject to measured benefit |
 | code execution | permitted; the safety layer, not a class letter, is the control |
 | task adapters | an adapter is manifested for this model |
 | web access | permitted |
@@ -247,14 +243,9 @@ reason — which is what `cli.py status` prints.
 When a plan does not fit, `resource_manager/degradation.py` steps down in a
 fixed order and re-plans rather than failing:
 
-1. Reduce context length one step
-2. Disable HyDE and multi-hop
-3. Disable the cross-encoder reranker
-4. Disable speculative decoding
-5. Drop the generation model one tier
-6. Route encoders to their smallest variant on CPU
-7. Memory-mapped-only retrieval (no resident cache)
-8. Minimal mode: smallest model, minimum context, exact search, no code execution
+1. Select a smaller context that fits the KV budget.
+2. If necessary, select a smaller model and recompute device placement and feature budgets.
+3. If even the smallest working configuration exceeds available RAM, report how much memory is available.
 
 The ladder is driven by the **hard memory-fit constraint**. A missed *latency*
 target is recorded as `degraded=True` with a reason but does not walk the ladder
@@ -546,7 +537,7 @@ Three verdicts on every action before it runs:
 
 | verdict | rule |
 |---|---|
-| **SAFE** | every program in the command is on the read-only allowlist |
+| **SAFE** | the command and its arguments match a recognized read-only diagnostic |
 | **CONFIRM** | anything else — the default |
 | **BLOCK** | matches an irreversible-damage pattern |
 

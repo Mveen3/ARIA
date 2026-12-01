@@ -75,8 +75,15 @@ def select_generation(
         return (t.quantized_gib * config.safety_factor) <= gen_budget_gib
 
     def fits_device(t: TierEstimate) -> bool:
-        return (not device_capacity_bytes
-                or t.quantized_gib * GIB <= device_capacity_bytes)
+        if not device_capacity_bytes:
+            return True
+        from inference.manifest import entry_for_tier
+
+        entry = entry_for_tier(t.tier)
+        weights = entry.size_bytes if entry else int(t.quantized_gib * GIB)
+        arch = arch_for(t.tier)
+        kv = kv_footprint_bytes(arch, config.min_working_context, config.kv_element_bytes) if arch else 0
+        return weights + kv <= device_capacity_bytes
 
     def meets_slo(t: TierEstimate) -> bool:
         if not measured_basis:

@@ -16,6 +16,7 @@ and the approval prompt apply.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 # topic → (description, [(label, argv), …]). argv lists, never shell strings:
 # there is no shell to inject into.
@@ -37,6 +38,10 @@ REPORTS: dict[str, tuple[str, list[tuple[str, list[str]]]]] = {
     "disk": ("Filesystem use, partitions and mount points", [
         ("df", ["df", "-h", "-x", "tmpfs", "-x", "devtmpfs"]),
         ("lsblk", ["lsblk", "-o", "NAME,SIZE,FSTYPE,MOUNTPOINT,MODEL"]),
+    ]),
+    "display": ("Display modes and graphics drivers", [
+        ("modes", ["xrandr", "--current"]),
+        ("graphics", ["lspci", "-k", "-nn", "-d", "::0300"]),
     ]),
     "gpu": ("Graphics hardware, drivers and VRAM use", [
         ("nvidia", ["nvidia-smi"]),
@@ -116,6 +121,23 @@ def _summary(topic: str) -> str:
     answer here removes the ambiguity instead of hoping the model resolves it.
     """
     try:
+        if topic == "display":
+            connected = []
+            for status in sorted(Path("/sys/class/drm").glob("card*-*/status")):
+                try:
+                    if status.read_text().strip() == "connected":
+                        connected.append(status.parent.name)
+                except OSError:
+                    continue
+            if connected:
+                return "Connected display connectors reported by the kernel: " + ", ".join(connected)
+        if topic == "battery":
+            import psutil
+
+            battery = psutil.sensors_battery()
+            if battery is not None:
+                supply = {True: "on AC power", False: "on battery"}.get(battery.power_plugged, "power source unknown")
+                return f"Battery charge {battery.percent:.0f}%, {supply}."
         if topic == "memory":
             import psutil
 
@@ -157,10 +179,11 @@ def collect(topic: str, executor) -> str:
     if summary:
         sections.append(summary)
     for label, argv in commands:
-        result = executor.run_shell(_quote(argv), timeout_s=20)
+        result = executor.run_report(argv, timeout_s=4)
         body = result.combined()
-        if not result.ok and not body:
-            continue                     # tool missing on this machine: skip quietly
+        if not result.ok:
+            sections.append(f"### {label}\nDiagnostic unavailable.")
+            continue
         if cap:
             body = _head(body, cap)
         if body:
@@ -170,18 +193,6 @@ def collect(topic: str, executor) -> str:
         return (f"No output for '{topic}' — the commands it uses are not available "
                 "on this machine.")
     return "\n\n".join(sections)
-
-
-def _quote(argv: list[str]) -> str:
-    """Render a fixed argv as a shell string for the executor.
-
-    Safe because every element comes from the table above, never from a model or
-    a user; quoting is only here so the executor's single shell entry point can
-    be reused.
-    """
-    import shlex
-
-    return " ".join(shlex.quote(a) for a in argv)
 
 
 def _head(text: str, lines: int) -> str:

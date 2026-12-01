@@ -60,14 +60,9 @@ class FeatureInputs:
     measured: dict[str, bool] | None = None      # self-tuning verdicts
 
 
-def _expansion_affordable(decode_tok_s: float | None) -> tuple[bool, str]:
-    if not decode_tok_s:
-        return False, "generation speed has not been measured yet"
-    cost = _EXPANSION_TOKENS / decode_tok_s
-    if cost <= _EXPANSION_BUDGET_S:
-        return True, f"an extra {_EXPANSION_TOKENS}-token pass costs ~{cost:.1f}s at {decode_tok_s:.0f} tok/s"
-    return False, (f"an extra pass would cost ~{cost:.1f}s at {decode_tok_s:.0f} tok/s, "
-                   f"over the {_EXPANSION_BUDGET_S:.1f}s interactive budget")
+def expansion_tokens(decode_tok_s: float | None) -> int:
+    """Bound the cost of generating retrieval queries on slower CPUs."""
+    return max(12, min(_EXPANSION_TOKENS, int((decode_tok_s or 6) * _EXPANSION_BUDGET_S)))
 
 
 def resolve_features(
@@ -90,7 +85,7 @@ def resolve_features(
             if not measured[key]:
                 reasons[name] = f"measured on this machine and it did not help ({reason})"
                 return False
-            reasons[name] = f"measured faster on this machine ({reason})"
+            reasons[name] = f"enabled by the local benchmark ({reason})"
             return True
         reasons[name] = reason
         return allowed
@@ -120,7 +115,8 @@ def resolve_features(
             + ("" if spec_ok else " — does not fit"))
 
     # --- query expansion: bounded by decode speed ----------------------------
-    expansion_ok, expansion_why = _expansion_affordable(inputs.decode_tok_s)
+    expansion_ok = True
+    expansion_why = f"query expansion limited to {expansion_tokens(inputs.decode_tok_s)} generated tokens"
     if not inputs.retrieval_available:
         expansion_ok, expansion_why = False, "there is no index to retrieve from"
 

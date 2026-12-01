@@ -358,3 +358,56 @@ def test_stale_excerpt_is_replaced_by_the_files_current_text(tmp_path, monkeypat
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+def test_delete_last_file_clears_index_without_loading_encoder(tmp_path, monkeypatch):
+    monkeypatch.setattr("retrieval.extractors.SKIP_PREFIXES", ())
+    from retrieval.ingest import ingest_paths
+    from retrieval.retriever import Retriever
+
+    corpus, store = _corpus_and_store(tmp_path, monkeypatch)
+    source = corpus / "demo.md"
+    source.write_text("Demo guide with a unique keyword and some details.")
+    emb = _FakeEmbedder()
+    ingest_paths([source], plan=_Plan(), store=store, embedder=emb)
+    source.unlink()
+    monkeypatch.setattr(emb, "load", lambda: pytest.fail("no new passages to embed"))
+    stats = ingest_paths([source], plan=_Plan(), store=store, embedder=emb)
+    assert stats.files_removed == 1 and store.count_chunks() == 0
+    assert not Retriever(store, _Plan(), embedder=emb).retrieve("unique keyword").chunks
+
+
+def test_sparse_fallback_when_dense_encoder_is_missing(tmp_path, monkeypatch):
+    from retrieval.ingest import ingest_paths
+    from retrieval.retriever import Retriever
+
+    corpus, store = _corpus_and_store(tmp_path, monkeypatch)
+    source = corpus / "demo.md"
+    source.write_text("Remember to adjust the display refresh rate.")
+    emb = _FakeEmbedder()
+    ingest_paths([source], plan=_Plan(), store=store, embedder=emb)
+    def unavailable():
+        raise RuntimeError("encoder unavailable")
+    monkeypatch.setattr(emb, "load", unavailable)
+    result = Retriever(store, _Plan(), embedder=emb).retrieve("display refresh rate")
+    assert result.strategy == "sparse" and result.chunks[0].chunk.source.path == str(source)
+
+
+def test_provisioned_reranker_scores_query_document_pairs_on_cpu():
+    from inference.registry import ModelRegistry
+    from retrieval.rerank import Reranker
+
+    model_id = "bge-reranker-v2-m3"
+    if not ModelRegistry().is_reranker_provisioned(model_id):
+        pytest.skip("optional cross-encoder not provisioned")
+    ranker = Reranker(True, model_id=model_id, threads=2)
+    try:
+        assert ranker.load(), ranker.load_error
+        question = "How do I check the monitor refresh rate?"
+        unrelated, relevant = ranker._score_pairs([
+            (question, "Make a salad with oil and lettuce."),
+            (question, "Open display settings and inspect the monitor refresh rate."),
+        ])
+        assert relevant > unrelated
+    finally:
+        ranker.close()

@@ -37,6 +37,9 @@ from enum import Enum
 from pathlib import Path
 
 
+from runtime.privacy import is_secret_path
+
+
 class Risk(str, Enum):
     SAFE = "safe"
     CONFIRM = "confirm"
@@ -92,29 +95,6 @@ PROTECTED_WRITE_PREFIXES = (
 # only the files that decide who may log in and how the machine boots are
 # refused outright. The rest go through the ordinary approval prompt.
 
-# Never read, never index: this is credential material.
-SECRET_PATTERNS = (
-    re.compile(r"/\.ssh/(?!known_hosts|config$)"),
-    re.compile(r"/\.gnupg/"),
-    re.compile(r"/\.aws/credentials"),
-    re.compile(r"/\.config/gcloud/"),
-    re.compile(r"/\.docker/config\.json"),
-    re.compile(r"/\.netrc$"),
-    re.compile(r"/\.kube/config$"),
-    re.compile(r"/etc/(shadow|gshadow|sudoers)"),
-    re.compile(r"\.(pem|key|p12|pfx|keystore|jks)$"),
-    re.compile(r"(^|/)(id_rsa|id_ed25519|id_ecdsa|id_dsa)(\.pub)?$"),
-    re.compile(r"(^|/)\.env(\.local|\.production)?$"),
-    re.compile(r"(secrets?|credentials?|token)[-_.]?(yaml|yml|json|toml|ini)$", re.IGNORECASE),
-)
-
-
-def is_secret_path(path: str | Path) -> bool:
-    """True for files that hold credentials rather than information."""
-    text = str(path)
-    return any(pattern.search(text) for pattern in SECRET_PATTERNS)
-
-
 def is_protected_path(path: str | Path) -> bool:
     try:
         resolved = str(Path(path).expanduser().resolve())
@@ -133,28 +113,27 @@ def is_protected_path(path: str | Path) -> bool:
 # Programs that only report. Anything not on this list is assumed to change
 # something, which is the whole point: a new tool nobody thought about gets a
 # confirmation prompt rather than a free pass.
-READ_ONLY_COMMANDS = frozenset(["ls", "dir", "pwd", "cd", "echo", "printf", "cat", "bat", "head", "tail", "less", "more", "wc", "nl", "file", "stat", "readlink", "realpath", "grep", "egrep", "fgrep", "rg", "ag", "ack", "find", "fd", "locate", "which", "whereis", "type", "basename", "dirname", "sort", "uniq", "cut", "tr", "column", "comm", "diff", "cmp", "md5sum", "sha1sum", "sha256sum", "b2sum", "date", "cal", "uptime", "whoami", "id", "groups", "users", "w", "who", "last", "logname", "hostname", "hostnamectl", "uname", "arch", "lscpu", "lsmem", "lsblk", "lsusb", "lspci", "lshw", "dmidecode", "inxi", "nproc", "getconf", "free", "df", "du", "mount", "findmnt", "blkid", "swapon", "vmstat", "iostat", "mpstat", "sar", "ps", "pstree", "top", "htop", "pgrep", "jobs", "nice", "ionice", "systemctl", "journalctl", "loginctl", "timedatectl", "localectl", "resolvectl", "networkctl", "ip", "ifconfig", "route", "netstat", "ss", "ping", "traceroute", "dig", "nslookup", "host", "arp", "iwconfig", "nmcli", "env", "printenv", "set", "locale", "ulimit", "umask", "alias", "history", "apt-cache", "dpkg-query", "rpm", "dnf", "pacman", "snap", "flatpak", "pip", "conda", "npm", "yarn", "git", "python", "python3", "node", "ruby", "perl", "awk", "sed", "jq", "yq", "xargs", "tee", "sleep", "true", "false", "test", "nvidia-smi", "rocm-smi", "vulkaninfo", "clinfo", "glxinfo", "sensors", "acpi", "upower", "powertop", "tldr", "man", "info", "help", "whatis", "apropos", "curl", "wget"])
+# Free-form scripts, network clients and programs with executable options
+# are reviewed interactively. Fixed diagnostic reports use a separate argv list.
+READ_ONLY_COMMANDS = frozenset({"ls", "pwd", "echo", "cat", "df", "free", "uptime",
+                                "uname", "lscpu", "lsmem", "nproc", "whoami", "id",
+                                "grep", "journalctl", "systemctl", "nvidia-smi", "git"})
 
-# Sub-commands that make an otherwise read-only program a writing one.
-_MUTATING_SUBCOMMANDS = {
-    "systemctl": {"start", "stop", "restart", "reload", "enable", "disable", "mask",
-                  "unmask", "isolate", "kill", "set-property", "daemon-reload",
-                  "poweroff", "reboot", "halt", "suspend", "hibernate"},
-    "git": {"push", "commit", "reset", "clean", "checkout", "switch", "merge",
-            "rebase", "cherry-pick", "revert", "rm", "mv", "add", "stash",
-            "apply", "am", "gc", "prune", "filter-branch", "tag", "branch"},
-    "apt": {"install", "remove", "purge", "upgrade", "autoremove", "dist-upgrade"},
-    "apt-get": {"install", "remove", "purge", "upgrade", "autoremove", "dist-upgrade"},
-    "dnf": {"install", "remove", "upgrade", "erase", "autoremove"},
-    "pacman": {"-S", "-R", "-U", "-Syu", "-Rns"},
-    "pip": {"install", "uninstall"},
-    "conda": {"install", "remove", "update", "create", "env"},
-    "npm": {"install", "uninstall", "update", "publish", "link"},
-    "yarn": {"add", "remove", "upgrade"},
-    "snap": {"install", "remove", "refresh"},
-    "flatpak": {"install", "uninstall", "update"},
-    "dpkg-query": set(),
-}
+
+def _simple_report(argv: list[str]) -> bool:
+    program, *args = argv
+    if program not in READ_ONLY_COMMANDS:
+        return False
+    if program == "git":
+        return args == ["status"]
+    if program == "systemctl":
+        return len(args) == 2 and args[0] == "status" and bool(re.fullmatch(r"[\w@.-]+", args[1]))
+    if program == "journalctl":
+        return all(a in {"-b", "-p", "err", "warning", "--no-pager"} for a in args)
+    if program == "nvidia-smi":
+        return not args
+    return all(re.fullmatch(r"[\w./:+@=-]+", a) for a in args)
+
 
 # Programs that are never run through the shell tool, whatever the arguments.
 _ALWAYS_BLOCKED = {
@@ -336,25 +315,15 @@ def review_shell(command: str, *, workspace: Path | None = None) -> Verdict:
                 f"`{program}` reformats disks, changes accounts or changes the boot "
                 "state. ARIA will not run it; do it yourself if you mean to.",
                 text[:200], f"blocked-program:{program}")
-        if program not in READ_ONLY_COMMANDS:
-            reasons.append(f"`{program}` is not a known read-only command")
-            continue
-        mutating = _MUTATING_SUBCOMMANDS.get(program)
-        if mutating:
-            args = [a for a in argv[1:] if not a.startswith("-")] or argv[1:]
-            sub = args[0] if args else ""
-            if sub in mutating:
-                reasons.append(f"`{program} {sub}` changes system or repository state")
-        if program in ("find", "xargs") and any(
-                a in ("-delete", "-exec", "-execdir", "-ok") for a in argv):
-            reasons.append("`find` is invoked with an action that runs or deletes")
-        if program in ("sed", "perl") and any(a.startswith("-i") for a in argv):
-            reasons.append(f"`{program} -i` edits files in place")
-        if program in ("curl", "wget") and any(
-                a in ("-o", "-O", "--output", "--remote-name") for a in argv):
-            reasons.append("downloads a file to disk")
-        if program == "tee":
-            reasons.append("`tee` writes its input to a file")
+        if any(is_secret_path(arg) for arg in argv[1:] if not arg.startswith("-")):
+            return Verdict(Risk.BLOCK, "This command names a protected file.", text, "secret-path")
+        if not _simple_report(argv):
+            reasons.append(f"`{program}` needs review with these arguments")
+
+    # Only simple diagnostic pipelines qualify for automatic shell execution.
+    # Everything else is shown verbatim, including expansions and newlines.
+    if not re.fullmatch(r"[\w ./+:@=-]+(?:(?: && | \| )[\w ./+:@=-]+)*", text):
+        reasons.append("contains shell syntax requiring review")
 
     if _REDIRECT.search(text):
         reasons.append("redirects output into a file")
@@ -373,11 +342,11 @@ def review_shell(command: str, *, workspace: Path | None = None) -> Verdict:
 # --------------------------------------------------------------------------- #
 # Python classification                                                       #
 # --------------------------------------------------------------------------- #
-# Modules that cannot touch the machine: pure computation and formatting.
-_PURE_MODULES = frozenset(["math", "cmath", "statistics", "decimal", "fractions", "random", "secrets", "string", "re", "json", "csv", "io", "itertools", "functools", "operator", "collections", "heapq", "bisect", "array", "copy", "enum", "dataclasses", "datetime", "time", "calendar", "zoneinfo", "textwrap", "pprint", "unicodedata", "difflib", "hashlib", "base64", "binascii", "struct", "uuid", "typing", "abc", "numbers", "numpy", "pandas", "sympy"])
-
-_DANGEROUS_CALLS = frozenset({"open", "exec", "eval", "compile", "__import__",
-                              "input", "breakpoint", "memoryview"})
+_PURE_CALLS = frozenset("abs all any bool dict enumerate float int len list max min pow print range round set sorted str sum tuple zip".split())
+_PURE_AST = (ast.Module, ast.Expr, ast.Assign, ast.Name, ast.Load, ast.Store, ast.Constant,
+             ast.Call, ast.BinOp, ast.UnaryOp, ast.operator, ast.unaryop, ast.keyword,
+             ast.List, ast.Tuple, ast.Set, ast.Dict, ast.Import, ast.alias, ast.Attribute,
+             ast.Compare, ast.cmpop, ast.Subscript, ast.Slice, ast.For, ast.If, ast.AugAssign)
 
 
 def review_python(code: str) -> Verdict:
@@ -394,21 +363,18 @@ def review_python(code: str) -> Verdict:
 
     reasons: list[str] = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                root = alias.name.split(".")[0]
-                if root not in _PURE_MODULES:
-                    reasons.append(f"imports `{root}`, which can reach outside the process")
-        elif isinstance(node, ast.ImportFrom):
-            root = (node.module or "").split(".")[0]
-            if root and root not in _PURE_MODULES:
-                reasons.append(f"imports from `{root}`, which can reach outside the process")
-        elif isinstance(node, ast.Call):
-            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
-            if name in _DANGEROUS_CALLS:
-                reasons.append(f"calls `{name}`")
-        elif isinstance(node, ast.Attribute) and node.attr.startswith("__"):
-            reasons.append(f"uses the dunder attribute `{node.attr}`")
+        if not isinstance(node, _PURE_AST):
+            reasons.append("uses Python outside the arithmetic subset")
+        elif isinstance(node, ast.Import) and any(a.name != "math" or a.asname for a in node.names):
+            reasons.append("imports a module outside the arithmetic subset")
+        elif isinstance(node, ast.Attribute) and not (
+                isinstance(node.value, ast.Name) and node.value.id == "math"
+                and not node.attr.startswith("_")):
+            reasons.append("accesses an object outside the math module")
+        elif isinstance(node, ast.Call) and not (
+                isinstance(node.func, ast.Name) and node.func.id in _PURE_CALLS
+                or isinstance(node.func, ast.Attribute)):
+            reasons.append("calls a function outside the arithmetic subset")
 
     first_line = next((ln for ln in code.strip().splitlines() if ln.strip()), "")
     if reasons:
@@ -480,6 +446,9 @@ def review_read(path: str | Path) -> Verdict:
 
 def review(action: Action, *, workspace: Path | None = None) -> Verdict:
     """Dispatch an action to the right classifier."""
+    if action.tool in ("web_search", "web_fetch"):
+        return Verdict(Risk.CONFIRM, "Send this exact search or URL to the public internet?",
+                       action.command, "network-disclosure")
     if action.tool in ("run_shell", "shell"):
         return review_shell(action.command, workspace=workspace)
     if action.tool in ("run_code", "python"):

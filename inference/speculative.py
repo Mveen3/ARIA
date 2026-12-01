@@ -107,7 +107,6 @@ class SpeculativeDecoder:
             self._draft_dirty = False
         elif last_token is not None:
             self.draft.eval([last_token])
-            self._history.append(last_token)
 
         # 1) Draft proposes `lookahead` tokens cheaply (small model).
         proposals: list[int] = []

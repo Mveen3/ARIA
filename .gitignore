@@ -22,3 +22,10 @@ workspace/
 
 # Reference Material
 Ref_Matarials/
+
+# Local credentials and session artifacts
+.env
+.env.*
+.hidden/
+kaggle.json
+:memory:.ses

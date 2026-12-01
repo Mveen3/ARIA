@@ -48,7 +48,7 @@ class Reranker:
         """Load the cross-encoder. Returns True if it is ready to score."""
         if self._model is not None:
             return True
-        if not self.enabled or not self._model_id:
+        if not self.enabled or not self._model_id or self._load_error:
             return False
         try:
             from inference.devices import apply_device_env
@@ -65,7 +65,7 @@ class Reranker:
                     model_path=str(path), embedding=True,
                     pooling_type=_POOLING_TYPE_RANK,
                     n_threads=self._threads, n_gpu_layers=self._gpu_layers,
-                    split_mode=0, main_gpu=0, verbose=False)
+                    verbose=False, **({"split_mode": 0, "main_gpu": 0} if self._gpu_layers else {}))
             return True
         except Exception as exc:                      # any failure → fusion order
             self._load_error = f"{type(exc).__name__}: {exc}"
@@ -117,15 +117,44 @@ class Reranker:
 
     def _score_pairs(self, pairs: list[tuple[str, str]]) -> list[float]:
         """Relevance score per (query, document) pair via rank pooling."""
-        texts = [f"{query}\n{document}" for query, document in pairs]
-        out = self._model.embed(texts)
-        scores: list[float] = []
-        for item in out:
-            # Rank pooling yields a single logit; be tolerant of it arriving
-            # wrapped in a one-element sequence.
-            while isinstance(item, (list, tuple)):
-                item = item[0]
-            scores.append(float(item))
+        import llama_cpp
+
+        model = self._model
+        bos, eos = model.token_bos(), model.token_eos()
+        batch = model._batch
+        ctx = model._ctx
+        capacity = min(model.n_batch, model.n_ctx())
+        max_sequences = max(1, getattr(model.context_params, "n_seq_max", 1))
+        scores = []
+
+        def decode(count):
+            ctx.decode(batch)
+            for index in range(count):
+                logits = llama_cpp.llama_get_embeddings_seq(ctx.ctx, index)
+                if not logits:
+                    raise RuntimeError("rank pooling returned no score")
+                scores.append(float(logits[0]))
+            batch.reset()
+
+        # XLM-R uses two separators between the question and the passage.
+        # Rank pooling returns a scalar per sequence, unlike embedding pooling.
+        count = used = 0
+        batch.reset()
+        try:
+            for query, document in pairs:
+                question = model.tokenize(query.encode(), add_bos=False)[:capacity // 2]
+                passage = model.tokenize(document.encode(), add_bos=False)[:capacity - len(question) - 4]
+                tokens = [bos, *question, eos, eos, *passage, eos]
+                if count >= max_sequences or used + len(tokens) > capacity:
+                    decode(count)
+                    count = used = 0
+                batch.add_sequence(tokens, count, True)
+                count += 1
+                used += len(tokens)
+            if count:
+                decode(count)
+        finally:
+            batch.reset()
         return scores
 
     def close(self) -> None:

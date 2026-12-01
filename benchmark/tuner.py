@@ -18,12 +18,12 @@ from __future__ import annotations
 
 import json
 import time
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 from calibration import calibrate_host
 from calibration.cache import profile_fingerprint
-from calibration.slo import class_rank
 from inference.engine import InferenceEngine
 from inference.models import BoundaryType
 from inference.registry import ModelRegistry, NotProvisionedError
@@ -52,7 +52,7 @@ def _decisions_path(fingerprint: str) -> Path:
     return _paths.tuning_dir() / f"{fingerprint}.json"
 
 
-def load_decisions(fingerprint: str | None = None) -> dict[str, bool]:
+def load_decisions(fingerprint: str | None = None, *, tier: str | None = None) -> dict[str, bool]:
     """Measured feature gates for this host, or {} if never tuned."""
     if fingerprint is None:
         fingerprint = profile_fingerprint(profile_host(run_bandwidth_probe=False))
@@ -61,7 +61,7 @@ def load_decisions(fingerprint: str | None = None) -> dict[str, bool]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {}
-    if data.get("schema_version") != SCHEMA_VERSION:
+    if data.get("schema_version") != SCHEMA_VERSION or (tier and data.get("tier") != tier):
         return {}
     return TuningReport.from_dict(data).decisions()
 
@@ -87,19 +87,11 @@ def _time_generation(gateway, *, max_tokens: int) -> tuple[float, int]:
     return time.perf_counter() - t0, n
 
 
-def _gate(name: str, min_class: str, current: str) -> tuple[bool, str]:
-    """Kept for reporting only: the class is context in a reason string now, not
-    a veto. Whether a feature is worth running is decided by measurement here and
-    by concrete resource facts in resource_manager.features."""
-    ok = class_rank(current) >= class_rank(min_class)
-    return ok, f"capability class {current}"
-
-
 # ---------------------------------------------------------------- benchmarks
 def _bench_speculative(engine, plan, record, cfg, capability_class, log) -> ExtensionResult:
     """Draft-model speculative decoding: a small draft proposing for the target."""
     name = "speculative_decoding"
-    gate_ok, gate_msg = _gate(name, "C0", capability_class)
+    gate_msg = f"capability class {capability_class}"
 
     # Memory gate: both models have to be resident at the same time.
     registry = ModelRegistry()
@@ -109,11 +101,11 @@ def _bench_speculative(engine, plan, record, cfg, capability_class, log) -> Exte
     both_fit = (draft_entry is not None and
                 (plan.generation.quantized_gib + draft_entry.quantized_gib)
                 * cfg.safety_factor <= gen_budget_gib)
-    if not both_fit:
+    if draft_tier == plan.generation.tier or not both_fit:
         return ExtensionResult(
             name, "decode tok/s", None, None, None, False,
             "The draft and target models do not both fit the generation budget.",
-            class_gate="C0", class_gate_met=gate_ok,
+            class_gate="-",
             measured=False)
 
     if not registry.is_provisioned(draft_tier):
@@ -121,7 +113,7 @@ def _bench_speculative(engine, plan, record, cfg, capability_class, log) -> Exte
             name, "decode tok/s", None, None, None, False,
             f"The draft model (tier {draft_tier}) is not downloaded, so "
             "speculative decoding could not be measured.",
-            class_gate="C0", class_gate_met=gate_ok,
+            class_gate="-",
             measured=False)
 
     log("  baseline decode…")
@@ -140,8 +132,7 @@ def _bench_speculative(engine, plan, record, cfg, capability_class, log) -> Exte
     except Exception as exc:
         return ExtensionResult(
             name, "decode tok/s", round(baseline, 2), None, None, False,
-            f"Draft rejected: {exc}", class_gate="C0",
-            class_gate_met=gate_ok, measured=False)
+            f"Draft rejected: {exc}", class_gate="-", measured=False)
 
     log("  speculative decode…")
     try:
@@ -155,28 +146,25 @@ def _bench_speculative(engine, plan, record, cfg, capability_class, log) -> Exte
 
     delta = ((with_ext - baseline) / baseline * 100) if baseline else 0.0
     win = delta >= _MIN_GAIN_PCT
-    enabled = win and gate_ok
+    enabled = win
     if enabled:
         reason = f"Measured {delta:+.1f}% decode on this host; {gate_msg}.{accept}"
-    elif not win:
+    else:
         reason = (f"Measured {delta:+.1f}% decode — below the +{_MIN_GAIN_PCT:.0f}% bar, "
                   f"so the extra model and RAM are not worth it here.{accept}")
-    else:
-        reason = f"{gate_msg} (measured {delta:+.1f}%)."
     return ExtensionResult(name, "decode tok/s", round(baseline, 2), round(with_ext, 2),
                            round(delta, 1), enabled, reason,
-                           class_gate="C0",
-                           class_gate_met=gate_ok)
+                           class_gate="-")
 
 
 def _bench_hyde(engine, retriever, cfg, capability_class, log) -> ExtensionResult:
     """HyDE: does drafting a hypothetical answer improve what retrieval finds?"""
     name = "hyde"
-    gate_ok, gate_msg = _gate(name, "C0", capability_class)
+    gate_msg = f"capability class {capability_class}"
     if retriever is None:
         return ExtensionResult(name, "retrieval latency ms", None, None, None, False,
                                "No index available to benchmark retrieval quality.",
-                               class_gate="C0", class_gate_met=gate_ok,
+                               class_gate="-",
                                measured=False)
 
     from retrieval.extensions import hyde_expand, hyde_query
@@ -199,25 +187,24 @@ def _bench_hyde(engine, retriever, cfg, capability_class, log) -> ExtensionResul
 
     # HyDE costs an inference pass, so it is only worth it where the latency
     # budget allows. Record the real cost and let that decide.
-    enabled = gate_ok and cost < 1500 and changed > 0
+    enabled = cost < 1500 and changed > 0
     reason = (f"Adds {cost:.0f} ms per query (an extra inference pass) and changed "
               f"{changed}/5 retrieved chunks. " +
-              (gate_msg if gate_ok else gate_msg) + ".")
+              gate_msg + ".")
     return ExtensionResult(name, "retrieval latency ms", round(base_ms, 1),
                            round(hyde_ms, 1),
                            round((hyde_ms - base_ms) / base_ms * 100, 1) if base_ms else None,
-                           enabled, reason, class_gate="C0",
-                           class_gate_met=gate_ok)
+                           enabled, reason, class_gate="-")
 
 
 def _bench_multihop(engine, retriever, cfg, capability_class, log) -> ExtensionResult:
     """Multi-hop decomposition: split, retrieve per sub-question, merge."""
     name = "multi_hop"
-    gate_ok, gate_msg = _gate(name, "C0", capability_class)
+    gate_msg = f"capability class {capability_class}"
     if retriever is None:
         return ExtensionResult(name, "retrieval latency ms", None, None, None, False,
                                "No index available to benchmark.",
-                               class_gate="C0", class_gate_met=gate_ok,
+                               class_gate="-",
                                measured=False)
 
     from retrieval.extensions import decompose, merge_multihop
@@ -238,13 +225,12 @@ def _bench_multihop(engine, retriever, cfg, capability_class, log) -> ExtensionR
     base_ids = {c.chunk.id for c in base.chunks}
     new_ids = {c.chunk.id for c in merged} - base_ids
     cost = mh_ms - base_ms
-    enabled = gate_ok and cost < 4000 and len(new_ids) > 0
+    enabled = cost < 4000 and len(new_ids) > 0
     reason = (f"Split into {len(subs)} sub-question(s), costing {cost:.0f} ms extra and "
               f"surfacing {len(new_ids)} chunk(s) the single query missed. {gate_msg}.")
     return ExtensionResult(name, "retrieval latency ms", round(base_ms, 1), round(mh_ms, 1),
                            round((mh_ms - base_ms) / base_ms * 100, 1) if base_ms else None,
-                           enabled, reason, class_gate="C0",
-                           class_gate_met=gate_ok)
+                           enabled, reason, class_gate="-")
 
 
 def _bench_accelerator(plan, registry, log) -> ExtensionResult:
@@ -324,29 +310,28 @@ def _bench_accelerator(plan, registry, log) -> ExtensionResult:
 
 def _check_adapters(cfg, capability_class) -> ExtensionResult:
     name = "task_adapters"
-    gate_ok, gate_msg = _gate(name, "C0", capability_class)
     return ExtensionResult(
         name, "n/a", None, None, None, False,
         "Adapter apply/clear is implemented behind the Gateway, but no LoRA task "
         "adapter is manifested for this model family, and swapping one requires a "
         "full model reload on llama.cpp.",
-        class_gate="C0", class_gate_met=gate_ok, measured=False)
+        class_gate="-", measured=False)
 
 
 # --------------------------------------------------------------------- entry
-def run_tuning(*, index_name: str = "machine", log=lambda m: None) -> TuningReport:
+def run_tuning(*, index_name: str = "machine", log=lambda m: None, state=None) -> TuningReport:
     """Benchmark every optional extension on this host and persist the decisions."""
     from runtime.state import load_state
 
     profile = profile_host()
     record = calibrate_host(profile=profile, run_sustained_load=False)
-    state = load_state()
+    state = state or load_state()
     plan = plan_session(profile=profile, record=record, setup_state=state)
     prov = plan_provisioning(profile=profile, record=record)
     cfg = default_config()
     capability_class = plan.capability_class
 
-    engine = InferenceEngine(plan)
+    engine = InferenceEngine(replace(plan, features=replace(plan.features, speculative_decoding=False)))
     try:
         engine.load()
     except NotProvisionedError as exc:
@@ -365,6 +350,8 @@ def run_tuning(*, index_name: str = "machine", log=lambda m: None) -> TuningRepo
     # The device benchmark loads its own model instances, so the session engine
     # must release its copy first: two full models do not fit the generation
     # budget, and on a shared-memory device they contend for the same RAM.
+    if retriever:
+        retriever.close()
     engine.close()
     log("benchmarking GPU offload…")
     results.append(_bench_accelerator(plan, ModelRegistry(), log))
@@ -395,7 +382,11 @@ def _retriever_for(index_name, prov, plan, cfg):
     if not store.exists():
         return None
     try:
-        return Retriever(store, prov, embedder=Embedder(prov.embedding_model_id),
+        layers = plan.routing.encoder_gpu_layers
+        return Retriever(store, prov, embedder=Embedder(prov.embedding_model_id, threads=plan.thread_count,
+                                                        gpu_layers=layers, device_env=plan.routing.device_env),
+                         threads=plan.thread_count, reranker_model_id=cfg.reranker_model_id,
+                         reranker_gpu_layers=layers, device_env=plan.routing.device_env,
                          rerank_enabled=plan.features.reranking,
                          candidates=cfg.retrieval_candidates,
                          final_k=cfg.final_chunk_count, rrf_k=cfg.rrf_k)

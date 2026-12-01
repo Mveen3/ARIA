@@ -15,6 +15,9 @@ from __future__ import annotations
 import dataclasses
 import time
 
+import re
+
+from runtime.privacy import is_secret_path
 from resource_manager.models import ProvisioningPlan
 
 from . import freshness, guard, query_pipeline
@@ -41,6 +44,8 @@ class Retriever:
         hyde_enabled: bool = False,
         multi_hop_enabled: bool = False,
         gateway=None,
+        expansion_tokens: int = 64,
+        threads: int = 4,
         reranker_model_id: str = "",
         reranker_gpu_layers: int = 0,
         device_env: dict[str, str] | None = None,
@@ -49,7 +54,7 @@ class Retriever:
         self._plan = plan
         self._embedder = embedder
         self._reranker = Reranker(
-            rerank_enabled, model_id=reranker_model_id,
+            rerank_enabled, model_id=reranker_model_id, threads=threads,
             gpu_layers=reranker_gpu_layers, device_env=device_env)
         self._candidates = candidates
         self._final_k = final_k
@@ -60,6 +65,7 @@ class Retriever:
         self._hyde = hyde_enabled and gateway is not None
         self._multi_hop = multi_hop_enabled and gateway is not None
         self._gateway = gateway
+        self._expansion_tokens = expansion_tokens
 
         stamp = store.read_stamp()
         if stamp is None:
@@ -73,7 +79,6 @@ class Retriever:
         # what keeps an edited file from being quoted from the snapshot.
         self._file_states = store.read_file_states()
         self._dense = DenseIndex(store.dir)
-        self._dense.load()
         self._sparse = SparseIndex(store.dir)
         self._sparse.load()
         self._embedder_loaded = False
@@ -87,12 +92,19 @@ class Retriever:
         qtype = query_pipeline.classify(query)
         strategy = query_pipeline.strategy_for(qtype)
         classify_ms = _ms(t)
+        if not self._chunks:
+            return RetrievalResult(query=query, query_type=qtype, strategy=strategy, chunks=(),
+                                   reranked=False, latency=StageLatency(total_ms=round(_ms(t_start), 2)))
 
         # --- optional strategies, only when enabled AND measured to win ---
         # `_allow_extensions` stops the recursion: sub-question retrievals run the
         # plain path.
         if _allow_extensions and self._multi_hop and qtype == "complex":
             return self._retrieve_multi_hop(query, k, t_start)
+        if _allow_extensions and not self._multi_hop and qtype == "complex":
+            parts = [q.strip() for q in re.split(r"\s+and\s+(?=(?:how|why|when|what|which)\b)|[?;]\s*", query, flags=re.I) if len(q.split()) >= 3]
+            if len(parts) > 1:
+                return self._retrieve_multi_hop(query, k, t_start, parts[:2])
 
         embed_query_text = query
         extension_notes: list[str] = []
@@ -102,7 +114,7 @@ class Retriever:
             from .extensions import hyde_expand, hyde_query
 
             try:
-                hypo = hyde_expand(query, self._gateway)
+                hypo = hyde_expand(query, self._gateway, max_tokens=self._expansion_tokens)
                 embed_query_text = hyde_query(query, hypo)
                 extension_notes.append("HyDE: retrieved on a drafted hypothetical answer.")
             except Exception:
@@ -118,15 +130,17 @@ class Retriever:
 
         if want_dense:
             t = time.perf_counter()
-            self._ensure_embedder()
-            # Embeds the HyDE-expanded text when that strategy is live, else the
-            # raw query. Sparse search always uses the raw query — BM25 wants the
-            # user's real terms, not a generated paraphrase.
-            qvec = self._embedder.embed_query(embed_query_text)
-            embed_ms = _ms(t) + hyde_ms
-            t = time.perf_counter()
-            dense_hits = self._dense.search(qvec, self._candidates)
-            dense_ms = _ms(t)
+            try:
+                self._ensure_embedder()
+                qvec = self._embedder.embed_query(embed_query_text)
+                embed_ms = _ms(t) + hyde_ms
+                t = time.perf_counter()
+                dense_hits = self._dense.search(qvec, self._candidates)
+                dense_ms = _ms(t)
+            except (OSError, RuntimeError, ValueError, MemoryError) as exc:
+                want_dense, want_sparse = False, True
+                strategy = "sparse"
+                extension_notes.append(f"Using BM25 because dense retrieval failed ({type(exc).__name__}).")
 
         if want_sparse:
             t = time.perf_counter()
@@ -148,7 +162,7 @@ class Retriever:
 
         candidates = []
         for doc_id, score in fused[: self._candidates]:
-            if 0 <= doc_id < len(self._chunks):
+            if 0 <= doc_id < len(self._chunks) and not is_secret_path(self._chunks[doc_id].source.path):
                 candidates.append(ScoredChunk(
                     chunk=self._chunks[doc_id], score=float(score),
                     dense_rank=dense_rank.get(doc_id),
@@ -181,14 +195,15 @@ class Retriever:
             notes=tuple(notes))
 
     # ------------------------------------------------------------- multi-hop
-    def _retrieve_multi_hop(self, query: str, k: int, t_start: float) -> RetrievalResult:
+    def _retrieve_multi_hop(self, query: str, k: int, t_start: float, subs=None) -> RetrievalResult:
         """Split a complex question, retrieve per sub-question, merge by RRF."""
         from .extensions import decompose, merge_multihop
 
-        try:
-            subs = decompose(query, self._gateway)
-        except Exception:
-            subs = [query]
+        if subs is None:
+            try:
+                subs = decompose(query, self._gateway, max_tokens=self._expansion_tokens)
+            except Exception:
+                subs = [query]
         # Sub-questions run the PLAIN path (no further expansion/decomposition).
         results = [self.retrieve(s, k=k, _allow_extensions=False) for s in subs]
         merged = tuple(self._mark_stale(list(merge_multihop(results, k=k, rrf_k=self._rrf_k))))
@@ -217,6 +232,10 @@ class Retriever:
         return [dataclasses.replace(sc, stale=stale[sc.chunk.source.path])
                 if sc.chunk.source.path in stale else sc
                 for sc in scored]
+
+    def close(self) -> None:
+        self._reranker.close()
+        self._embedder.close()
 
     def _ensure_embedder(self) -> None:
         if not self._embedder_loaded:

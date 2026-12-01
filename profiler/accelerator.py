@@ -45,6 +45,12 @@ except Exception as exc:
     raise SystemExit(0)
 
 lib = C._lib
+load_all = getattr(lib, "ggml_backend_load_all", None)
+if load_all is not None:
+    load_all.argtypes = []
+    load_all.restype = None
+    load_all()
+C.llama_backend_init()
 lib.ggml_backend_dev_count.restype = ctypes.c_size_t
 lib.ggml_backend_dev_get.restype = ctypes.c_void_p
 lib.ggml_backend_dev_get.argtypes = [ctypes.c_size_t]

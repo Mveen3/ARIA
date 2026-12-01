@@ -37,7 +37,7 @@ from .session import (
 DRAFT_TIER = "XS"
 
 
-def _measured_gates(record: CalibrationRecord) -> dict[str, bool]:
+def _measured_gates(record: CalibrationRecord, tier: str) -> dict[str, bool]:
     """Measured feature decisions for this host, or {} if never tuned.
 
     Imported lazily: ``benchmark`` depends on the planner, so a module-level
@@ -47,7 +47,7 @@ def _measured_gates(record: CalibrationRecord) -> dict[str, bool]:
     try:
         from benchmark import load_decisions
 
-        return load_decisions(record.profile_fingerprint)
+        return load_decisions(record.profile_fingerprint, tier=tier)
     except Exception:
         return {}
 
@@ -102,7 +102,7 @@ def _feature_inputs(
          if t.tier == generation.tier and t.measured), None)
     return FeatureInputs(
         capability_class=capability_class,
-        decode_tok_s=measured_decode,
+        decode_tok_s=measured_decode or generation.est_decode_tok_s,
         generation_budget_bytes=budget.generation_bytes,
         encoder_budget_bytes=budget.encoder_bytes,
         model_bytes=entry.size_bytes if entry else 0,
@@ -177,29 +177,46 @@ def plan_session(
     if prefer is None:
         prefer = (getattr(setup_state, "answers", {}) or {}).get("model", "balanced")
 
-    measured = _measured_gates(record)
     generation = select_generation(record, budget, config, capability_class,
                                    max_tier=max_tier, prefer=prefer,
                                    device_capacity_bytes=capacity)
     # Device first: it decides how much room the KV cache actually has. Choosing
     # a context from system RAM and only then discovering which GPU it lands on
     # is how a context gets picked that the card cannot hold.
-    routing = resolve_routing(
-        generation.tier, config=config,
-        ram_kv_budget_bytes=kv_budget_bytes(budget, config.kv_margin),
-        state=setup_state, survey=accelerator_survey)
-    context = select_context(generation.tier, record, budget, config, capability_class,
-                             max_context_cap=routing.context_length or None,
-                             device_kv_budget_bytes=routing.kv_budget_bytes)
-    features = resolve_features(config, _feature_inputs(
-        config, record, budget, generation, capability_class, measured,
-        retrieval_available=retrieval_available))
-    threads = resolve_threads(profile, config)
+    def route(tier):
+        return resolve_routing(tier, config=config,
+                               ram_kv_budget_bytes=kv_budget_bytes(budget, config.kv_margin),
+                               state=setup_state, survey=accelerator_survey)
 
-    # Degrade until the plan hard-fits (memory). Raises if even minimal fails.
+    routing = route(generation.tier)
+
+    def choose_window(tier, placement):
+        return select_context(tier, record, budget, config, capability_class,
+                              max_context_cap=placement.context_length or None,
+                              device_kv_budget_bytes=placement.kv_budget_bytes)
+
+    def smaller_window(tier):
+        nonlocal routing
+        routing = route(tier)
+        return choose_window(tier, routing)
+
+    def feature_gates():
+        return resolve_features(config, _feature_inputs(
+            config, record, budget, generation, capability_class, _measured_gates(record, generation.tier),
+            retrieval_available=retrieval_available))
+
+    context = choose_window(generation.tier, routing)
+    features = feature_gates()
     generation, context, features, trace = apply_ladder(
         record, budget, config, capability_class, generation, context, features,
-        device_kv_budget_bytes=routing.kv_budget_bytes)
+        context_for_tier=smaller_window)
+    if trace:
+        features = feature_gates()
+    if setup_state and getattr(setup_state, "answers", {}).get("reranker") == "no":
+        from dataclasses import replace
+        features = replace(features, reranking=False,
+                           reasons={**features.reasons, "reranking": "Cross-encoder declined during setup."})
+    threads = resolve_threads(profile, config)
 
     # Record soft (SLO) degradation as explainable warnings (not ladder steps).
     degraded = bool(trace)

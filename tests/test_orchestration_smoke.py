@@ -470,3 +470,172 @@ def test_conversational_queries_skip_grounding():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+def test_public_lookup_overlaps_prefill_and_preserves_private_context(tmp_path, monkeypatch):
+    from threading import Event
+    from orchestration import web_tools
+
+    lookup_started, prefix_ready = Event(), Event()
+    outbound = []
+    source = "https://example.org/display"
+
+    def research(terms):
+        outbound.append(terms)
+        lookup_started.set()
+        assert prefix_ready.wait(2)
+        return f"[1] Display settings  (test)\n    {source}\n    Check the monitor refresh rate."
+
+    class Gateway(_FakeGateway):
+        def prefill(self, prefix):
+            assert lookup_started.wait(2)
+            prefix_ready.set()
+            return super().prefill(prefix)
+
+        def generate_stream(self, handle, suffix, **kwargs):
+            if "Public research:" in suffix:
+                assert source in suffix and "private earlier turn" in suffix
+            yield from super().generate_stream(handle, suffix, **kwargs)
+
+    registry, _ = _registry(tmp_path)
+    monkeypatch.setattr(web_tools, "research", research)
+    orchestrator = Orchestrator(Gateway(["Check the refresh rate [1]."]), registry)
+    try:
+        result = orchestrator.run("Why is my laptop screen flickering?",
+                                  history=[("private earlier turn", "private response")])
+    finally:
+        orchestrator.close()
+    assert outbound == ["flickering laptop screen"]
+    assert source in result.answer and result.steps[0].tool_name == "web_search"
+
+
+@pytest.mark.parametrize("query", [
+    "What does my private project say about Python?",
+    "Why is the laptop screen flickering? Do not use the web.",
+    "Why did the driver fail in /home/example/project?",
+    "How much memory is available?",
+])
+def test_local_questions_do_not_generate_automatic_search_terms(query):
+    from orchestration.web_policy import public_query, reviewable_question
+
+    assert not public_query(query)
+    assert not reviewable_question(query)
+
+
+@pytest.mark.parametrize("question", ["When did the Ming dynasty end?", "Why do leaves change color?"])
+def test_reviewed_search_decline_and_offline_fallback(tmp_path, monkeypatch, question):
+    from orchestration import web_tools
+
+    reviewed = []
+    registry, _ = _registry(tmp_path, approve=lambda action, verdict: reviewed.append(action.command) or False)
+    monkeypatch.setattr(web_tools, "research", lambda q: pytest.fail("unexpected network request"))
+    orch = Orchestrator(_FakeGateway(["I can answer from local knowledge."]), registry)
+    result = orch.run(question)
+    assert reviewed == [question]
+    assert all(s.kind != "tool_call" for s in result.steps)
+    assert "local knowledge" in result.answer
+    orch.close()
+
+
+def test_network_failure_still_answers_locally(tmp_path, monkeypatch):
+    from orchestration import web_tools
+
+    def fail(query):
+        raise web_tools.WebError("offline")
+
+    monkeypatch.setattr(web_tools, "research", fail)
+    registry, _ = _registry(tmp_path)
+    orch = Orchestrator(_FakeGateway(["Public lookup unavailable. Compare the display on an external monitor."]), registry)
+    events = list(orch.run_stream("Why is my laptop screen flickering?"))
+    assert any(e["type"] == "observation" and not e["ok"] for e in events)
+    assert events[-1]["type"] == "final" and "external monitor" in events[-1]["answer"]
+    orch.close()
+
+
+def test_explicit_read_runs_once_without_model_or_approval(tmp_path):
+    registry, root = _registry(tmp_path)
+    result = Orchestrator(None, registry).run(f"read `{root / 'hello.txt'}`")
+    assert "HELLO WORLD" in result.answer
+    assert [s.tool_name for s in result.steps] == ["read_file"]
+
+
+def test_model_proposed_network_arguments_require_exact_approval(tmp_path, monkeypatch):
+    from orchestration import web_tools
+
+    seen = []
+    registry, _ = _registry(tmp_path, approve=lambda action, verdict: seen.append(action.command) or False)
+    monkeypatch.setattr(web_tools, "research", lambda q: pytest.fail("unexpected network request"))
+    assert not registry.dispatch("web_search", {"query": "some internal subject"}).ok
+    assert not registry.dispatch("web_fetch", {"url": "https://example.org/page"}).ok
+    assert seen == ["some internal subject", "https://example.org/page"]
+
+
+def test_fetch_rejects_nonpublic_destinations_before_connecting(monkeypatch):
+    import socket
+    from orchestration import web_tools
+
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))])
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **kw: pytest.fail("unexpected connection"))
+    with pytest.raises(web_tools.WebError):
+        web_tools.fetch("https://example.org/page")
+
+
+def test_weak_search_results_do_not_become_evidence(monkeypatch):
+    from orchestration import web_tools
+
+    unrelated = web_tools.SearchHit("Gardening", "https://example.org/plants", "Water the soil every week.")
+    specific = web_tools.SearchHit("Ubuntu 18.04 laptop screen", "https://example.org/old", "Outdated workaround.")
+    monkeypatch.setattr(web_tools, "search", lambda *a, **kw: [unrelated, specific])
+    assert web_tools.research("flickering laptop screen").startswith("No relevant")
+    partial = web_tools.SearchHit("Viewing binary logs", "https://example.org/logs",
+                                  "Use a decoder to read these files before opening them.", "stackexchange")
+    monkeypatch.setattr(web_tools, "search", lambda *a, **kw: [partial])
+    assert web_tools.research("binary search").startswith("No relevant")
+
+
+def test_keyless_lookup_preserves_attribution_and_falls_through(monkeypatch):
+    from orchestration import web_tools
+
+    summary = '{"Heading":"Binary search","AbstractURL":"https://example.org/binary","AbstractText":"Search a sorted array by halves.","AbstractSource":"Example"}'
+    rss = "<rss><channel><item><title>Binary search</title><link>https://example.org/method</link><description>Search in sorted data.</description></item></channel></rss>"
+    def response(url, **kwargs):
+        return summary if "api.duckduckgo" in url else rss
+    monkeypatch.setattr(web_tools, "_get", response)
+    assert web_tools.search("binary search")[0].url == "https://example.org/binary"
+    monkeypatch.setattr(web_tools, "_search_summary", lambda *args: [])
+    assert web_tools.search("binary search")[0].url == "https://example.org/method"
+
+
+def test_varying_tool_json_and_context_trim_preserve_latest_question(tmp_path):
+    from orchestration.orchestrator import _drop_oldest_exchange, _parse_tool_call
+
+    name, args, _ = _parse_tool_call('<tool_call>{"name":"system_report","arguments":"{\\"topic\\":\\"disk\\"}"}')
+    assert (name, args) == ("system_report", {"topic": "disk"})
+    suffix = Orchestrator._build_suffix("current question", [], [("old question", "old answer")])
+    trimmed = _drop_oldest_exchange(suffix)
+    assert "current question" in trimmed and "old question" not in trimmed
+
+
+@pytest.mark.parametrize("advice", ["Upgrade the kernel.", "Check the driver version and update if necessary."])
+def test_unverified_system_change_is_withheld_after_review(tmp_path, monkeypatch, advice):
+    from orchestration import web_tools
+
+    monkeypatch.setattr(web_tools, "research", lambda q:
+        "[1] Monitor settings\n    https://example.org/screen\n    Compare the display refresh rates.")
+    registry, _ = _registry(tmp_path)
+    orch = Orchestrator(_FakeGateway([advice]), registry)
+    events = list(orch.run_stream("Why is my laptop screen flickering?"))
+    assert not any(e["type"] == "token" for e in events)
+    assert "cause of the flicker is still unconfirmed" in events[-1]["answer"]
+    assert advice not in events[-1]["answer"]
+    orch.close()
+
+
+def test_declined_tool_is_not_retried_by_model(tmp_path):
+    approvals = []
+    registry, _ = _registry(tmp_path, approve=lambda *args: approvals.append(args) or False)
+    orch = Orchestrator(_FakeGateway(['<tool_call>{"name":"run_shell","arguments":{"command":"touch demo"}}']), registry)
+    result = orch.run("create a demo file")
+    assert "declined" in result.answer and len(approvals) == 1
+    orch.close()

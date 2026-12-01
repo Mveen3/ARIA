@@ -35,7 +35,7 @@ def resolve_budget(
     )
 
     # Step 1 — reserve for the OS and the user's other apps.
-    reserve = max(config.reserve_floor_bytes, int(config.reserve_pct * ram_total))
+    reserve = max(min(config.reserve_floor_bytes, ram_total // 2), int(config.reserve_pct * ram_total))
 
     # Step 2 — assistant budget B: the smaller of "polite under load" and
     # "never starve the OS" wins.

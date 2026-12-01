@@ -73,6 +73,10 @@ class Executor:
         """Run a shell command with the user's own environment and permissions."""
         return self._spawn(["/bin/bash", "-lc", command], cwd=cwd, timeout_s=timeout_s)
 
+    def run_report(self, argv: list[str], *, timeout_s: int) -> ExecResult:
+        """Run a fixed local diagnostic without starting a login shell."""
+        return self._spawn(argv, timeout_s=timeout_s)
+
     def run_python(self, code: str, *, timeout_s: int | None = None) -> ExecResult:
         """Run Python in a child interpreter (never in ARIA's own process)."""
         return self._spawn([sys.executable, "-I", "-"], stdin=code, timeout_s=timeout_s)

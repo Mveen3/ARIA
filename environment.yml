@@ -1,33 +1,25 @@
 # ARIA — the Adaptive Resource-aware Inference Assistant.
 # The only dependency manifest for this project.
 #
-#     conda env create -f environment.yml
-#     conda activate aria
+#     conda activate ml
+#     conda env update -n ml -f environment.yml
 #     python cli.py setup      # once
 #     python cli.py run        # every day
 #
 # There is no install step: ARIA runs from this directory.
-name: aria
+name: ml
 
 channels:
+  - defaults
   - conda-forge
 
 dependencies:
-  - python=3.11
+  - python>=3.11,<3.13
 
   - psutil>=5.9        # CPU / RAM / disk facts, and the memory watchdog
   - numpy>=1.23        # the dense index, and the memory-bandwidth probe
   - pypdf>=4           # PDF text extraction during indexing
   - pytest>=7          # the test suite in tests/
-  - pip
-
-  # llama.cpp runs generation AND the encoders (embedding, reranking), so it is
-  # the only heavyweight dependency — no torch, no second runtime.
-  #
-  # This is the portable CPU wheel: it works everywhere, and it exposes no GPU.
-  # If this machine has one, install a Vulkan or CUDA build instead — see
-  # "Installing a GPU build" in README.md. Setup detects the mismatch and
-  # tells you. On a 6-core laptop with a discrete GPU it is 12 tok/s against 64.
-  - pip:
-      - --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
-      - llama-cpp-python>=0.3
+  # One runtime handles generation, embedding and reranking. Conda resolves the
+  # available build for the platform. Setup probes the devices it can use.
+  - llama-cpp-python>=0.3.16,<0.4

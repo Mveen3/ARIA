@@ -403,6 +403,7 @@
       const blocked = ev.risk === "block";
       const card = el("div", "approve" + (blocked ? " block" : ""));
       card.appendChild(el("div", "why", ev.reason));
+      card.appendChild(el("div", "why", ev.summary));
       card.appendChild(el("pre", null, ev.preview || ev.command || ""));
       const row = el("div", "row");
       const yes = el("button", "yes", "Run it");
@@ -414,12 +415,19 @@
 
       const settle = async (approved) => {
         yes.disabled = no.disabled = true;
-        await api("/api/approve", { id: ev.id, approved });
-        row.replaceChildren(el("span", "settled", approved ? "Approved." : "Declined."));
+        try {
+          const res = await api("/api/approve", { id: ev.id, approved });
+          if (!res.ok) throw new Error((await res.json()).error || "Approval failed");
+          row.replaceChildren(el("span", "settled", approved ? "Approved." : "Declined."));
+        } catch (error) {
+          traceLine(trace, "err", String(error));
+          yes.disabled = no.disabled = false;
+        }
       };
       yes.onclick = () => settle(true);
       no.onclick = () => settle(false);
-      card.tabIndex = 0; card.focus();
+      card.setAttribute("aria-label", "Approval required. Tab to Run it or Don’t, then press Enter.");
+      card.tabIndex = -1; card.focus();
     }
 
     function handle(ev, wrap, body, trace) {
@@ -427,6 +435,7 @@
         case "grounding":
           traceLine(trace, null, "read " + ev.count + " excerpt(s) — " + ev.sources.slice(0, 2).join(", "));
           break;
+        case "system_state": traceLine(trace, null, "Checked local " + ev.topic); break;
         case "tool_call":
           traceLine(trace, null, ev.name + "(" + fmtArgs(ev.args) + ")");
           break;
@@ -442,7 +451,26 @@
         case "limit": traceLine(trace, "warn", "stopped after " + ev.steps + " steps"); break;
         case "cancelled": traceLine(trace, "warn", "cancelled"); break;
         case "error": traceLine(trace, "err", ev.message); break;
-        case "final": body.innerHTML = markdown(ev.answer); break;
+        case "final":
+          body.innerHTML = markdown(ev.answer);
+          // Link only URLs emitted in the source list. Keep all answer content escaped.
+          for (const paragraph of body.querySelectorAll("p")) {
+            if (!paragraph.textContent.startsWith("Sources checked")) continue;
+            for (const node of [...paragraph.childNodes]) {
+              if (node.nodeType !== Node.TEXT_NODE) continue;
+              const source = node.textContent.match(/^\[(\d+)\] (https?:\/\/\S+)$/);
+              if (!source) continue;
+              try {
+                const url = new URL(source[2]);
+                const link = el("a", null, "[" + source[1] + "] " + url.hostname);
+                link.href = url.href;
+                link.target = "_blank";
+                link.rel = "noreferrer noopener";
+                node.replaceWith(link);
+              } catch { /* malformed URLs remain text */ }
+            }
+          }
+          break;
       }
       scroll();
     }
@@ -452,8 +480,10 @@
 
     function setStreaming(on) {
       streaming = on;
+      send.type = on ? "button" : "submit";
       send.textContent = on ? "Stop" : "Send";
       send.classList.toggle("stop", on);
+      document.getElementById("reset").disabled = on;
     }
 
     async function ask(text) {
@@ -463,6 +493,7 @@
       let answer = "";
       try {
         const res = await api("/api/ask/stream", { query: text });
+        if (!res.ok) throw new Error((await res.json()).error || "Request failed");
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buffer = "";
@@ -490,19 +521,27 @@
 
     document.getElementById("composer").onsubmit = (e) => {
       e.preventDefault();
-      if (streaming) { api("/api/cancel", {}); return; }
+      if (streaming) return;
       const text = input.value.trim();
       if (!text) return;
       input.value = ""; input.style.height = "auto";
       ask(text);
     };
     document.getElementById("reset").onclick = async () => {
-      await api("/api/reset", {});
+      const result = await api("/api/reset", {});
+      if (!result.ok) {
+        addMessage("aria", (await result.json()).error || "Could not reset the conversation.");
+        return;
+      }
       log.replaceChildren();
       addMessage("aria", "New conversation.");
     };
+    send.addEventListener("click", () => { if (streaming) api("/api/cancel", {}); });
     input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); document.getElementById("composer").requestSubmit(); }
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        if (!streaming && !e.repeat) document.getElementById("composer").requestSubmit();
+      }
     });
     input.addEventListener("input", () => {
       input.style.height = "auto";

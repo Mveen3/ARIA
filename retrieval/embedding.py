@@ -67,7 +67,7 @@ class Embedder:
             self._llm = Llama(model_path=str(path), embedding=True,
                               n_threads=self._threads,
                               n_gpu_layers=self._gpu_layers,
-                              split_mode=0, main_gpu=0, verbose=False)
+                              verbose=False, **({"split_mode": 0, "main_gpu": 0} if self._gpu_layers else {}))
         self._dim = len(self._embed_raw("dimension probe"))
         return self._dim
 
@@ -102,8 +102,9 @@ class Embedder:
             return np.zeros((0, self._dim or 1), dtype=np.float32)
         rows: list[list[float]] = []
         llm = self._require()
-        for start in range(0, len(texts), _BATCH):
-            batch = texts[start:start + _BATCH]
+        batch_size = max(1, min(_BATCH, getattr(llm.context_params, "n_seq_max", 1)))
+        for start in range(0, len(texts), batch_size):
+            batch = texts[start:start + batch_size]
             out = llm.embed(batch)
             # embed() returns a list of vectors for a list input, and a single
             # vector for a string; a one-item batch can come back either way.

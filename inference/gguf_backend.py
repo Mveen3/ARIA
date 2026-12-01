@@ -47,6 +47,9 @@ class GGUFBackend(Backend):
             with quiet_native_stderr():
                 import llama_cpp
 
+                load = getattr(llama_cpp.llama_cpp._lib, "ggml_backend_load_all", None)
+                if load is not None:
+                    load()
                 return bool(llama_cpp.llama_supports_gpu_offload())
         except Exception:
             return False
@@ -59,7 +62,7 @@ class GGUFBackend(Backend):
         # Never request offload a build cannot perform — it would silently run on
         # CPU while the plan believed otherwise.
         if gpu_layers and not self.supports_gpu_offload():
-            gpu_layers = 0
+            raise RuntimeError("The selected GPU backend is unavailable.")
 
         kwargs: dict[str, Any] = dict(
             model_path=model_path,
@@ -71,8 +74,7 @@ class GGUFBackend(Backend):
             # both an iGPU and a discrete card produces a split nobody asked for
             # and a decode rate bounded by the slower half. The device itself was
             # already narrowed to one by the visible-devices pin.
-            split_mode=0,                      # LLAMA_SPLIT_MODE_NONE
-            main_gpu=0,
+            **({"split_mode": 0, "main_gpu": 0} if gpu_layers else {}),
             logits_all=False,
             verbose=False,
         )
@@ -146,8 +148,11 @@ class GGUFBackend(Backend):
         except Exception:
             return []
 
+    def detokenize_bytes(self, tokens: list[int]) -> bytes:
+        return self._require().detokenize(tokens, special=True)
+
     def detokenize(self, tokens: list[int]) -> str:
-        return self._require().detokenize(tokens).decode("utf-8", errors="replace")
+        return self.detokenize_bytes(tokens).decode("utf-8", errors="replace")
 
     # ------------------------------------------------------------- exec
     def reset(self) -> None:
