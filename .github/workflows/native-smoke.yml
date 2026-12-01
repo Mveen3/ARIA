@@ -33,7 +33,13 @@ jobs:
           python-version: '3.12'
           channels: conda-forge
           miniforge-version: latest
-      - run: conda install -y numpy psutil pytest 'llama-cpp-python>=0.3.16,<0.4'
+      - name: Install native runtime
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            conda install -y --override-channels -c defaults numpy psutil pytest 'llama-cpp-python=0.3.16' 'llama.cpp=*=cpu*'
+          else
+            conda install -y numpy psutil pytest 'llama-cpp-python>=0.3.16,<0.4'
+          fi
       - run: python -m pytest -q tests/test_native_smoke.py tests/test_interface_smoke.py
       - name: Provision the pinned XS model
         run: python -c "from inference.registry import ModelRegistry; ModelRegistry().provision('XS')"
@@ -46,6 +52,9 @@ jobs:
         shell: bash
         run: |
           if test -f inference.log; then
+            if grep -q 'Timeout (' inference.log; then
+              echo "::error::Inference timed out. $(grep -m 8 'File ' inference.log | tr '\n' ' ')"
+            fi
             echo '~~~' >> "$GITHUB_STEP_SUMMARY"
             tail -45 inference.log >> "$GITHUB_STEP_SUMMARY"
             echo '~~~' >> "$GITHUB_STEP_SUMMARY"
