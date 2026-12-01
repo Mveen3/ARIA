@@ -698,3 +698,9 @@ def test_troubleshooting_filters_unmatched_platform_and_driver_advice(monkeypatc
     for suggestion in ("Try restarting NetworkManager.", "Disable your default gateway.", "Update your WiFi adapter driver.", "Check the driver version. If needed, update it.",
                        "Pair the headphones in Windows using the vendor utility."):
         assert orchestrator._unsupported_research(suggestion, "", "wifi")
+
+
+
+def test_external_monitor_alone_cannot_diagnose_driver():
+    from orchestration.orchestrator import _unsupported_research
+    assert _unsupported_research("If the external monitor is fine, the driver is likely faulty.", "", "display")

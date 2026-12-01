@@ -1115,6 +1115,14 @@ def _unsupported_research(answer: str, evidence: str, topic: str) -> bool:
         return True
     if topic and (web_tools.proposes_system_change(answer) or re.search(r"\bsudo\s+\w", answer)):
         return True
+    if topic == "display":
+        # A difference between outputs narrows the affected path. On its own it
+        # cannot distinguish driver, cable or panel, even with a real citation.
+        for clause in re.split(r"[.!?\n]+", answer):
+            if (re.search(r"\bif\b", clause, re.I)
+                    and re.search(r"\b(?:external|monitor|login|log in)\b", clause, re.I)
+                    and re.search(r"\b(?:driver|hardware|cable|panel)\b", clause, re.I)):
+                return True
     other_platforms = {"Linux": r"Device Manager|Windows|PowerShell|macOS|System Preferences",
                        "Darwin": r"Device Manager|Windows|PowerShell|Ubuntu|apt-get",
                        "Windows": r"macOS|Ubuntu|apt-get|systemctl|xrandr"}
@@ -1163,7 +1171,8 @@ def _conservative_answer(topic: str, evidence_found: bool) -> str:
     if topic == "display":
         return ("The cause of the flicker is still unconfirmed. Compare the built-in screen and an external "
                 "monitor if one is available. Check whether it also flickers before login and whether it "
-                "changes on battery versus AC power. Those observations help narrow down the next check.")
+                "changes on battery versus AC power. Flicker confined to the built-in screen narrows the affected "
+                "display path. That result alone cannot identify a panel, cable or driver fault.")
     if topic in _TRIAGE:
         return "The cause is still uncertain. " + _TRIAGE[topic]
     detail = ("The public sources did not establish a reliable answer." if evidence_found
