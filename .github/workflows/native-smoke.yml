@@ -9,6 +9,8 @@ on:
       - 'tests/test_inference_smoke.py'
       - 'tests/test_native_smoke.py'
       - '.github/workflows/native-smoke.yml'
+      - 'profiler/**'
+      - 'calibration/**'
   workflow_dispatch:
 permissions:
   contents: read
@@ -36,4 +38,15 @@ jobs:
       - name: Provision the pinned XS model
         run: python -c "from inference.registry import ModelRegistry; ModelRegistry().provision('XS')"
       - name: Load and generate on this runner
-        run: python -m pytest -q tests/test_inference_smoke.py::test_real_load_metadata_and_generate
+        run: |
+          python -u -X faulthandler -c "import faulthandler, pytest; faulthandler.dump_traceback_later(180, exit=True); raise SystemExit(pytest.main(['-s', '-q', 'tests/test_inference_smoke.py::test_real_load_metadata_and_generate']))" 2>&1 | tee inference.log
+        shell: bash -el -o pipefail {0}
+      - name: Record inference outcome
+        if: always()
+        shell: bash
+        run: |
+          if test -f inference.log; then
+            echo '~~~' >> "$GITHUB_STEP_SUMMARY"
+            tail -45 inference.log >> "$GITHUB_STEP_SUMMARY"
+            echo '~~~' >> "$GITHUB_STEP_SUMMARY"
+          fi

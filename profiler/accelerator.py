@@ -169,7 +169,9 @@ def _looks_integrated(description: str) -> bool:
 def _classify(entry: dict, uma_by_index: dict[int, bool]) -> tuple[str, bool]:
     """Return (kind, unified_memory) for one ggml device entry."""
     name = entry["name"]
-    if entry["type"] == 0 or name.upper() == "CPU":
+    description = entry.get("description", "").casefold()
+    software = ("llvmpipe", "lavapipe", "swiftshader", "software rasterizer")
+    if entry["type"] == 0 or name.upper() == "CPU" or any(tag in description for tag in software):
         return "cpu", True
 
     index = _index_of(name)

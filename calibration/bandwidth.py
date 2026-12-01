@@ -49,7 +49,9 @@ def _numpy_mt_bandwidth(threads: int) -> float | None:
     # available RAM; split evenly across threads. Each thread gets its own
     # src/dst so there is no sharing or false contention.
     budget = min(_TARGET_TOTAL_BYTES, int(_available_bytes() * 0.10))
-    per_thread = max(16 * MIB, budget // max(threads, 1))
+    per_thread = budget // (2 * max(threads, 1))  # source and destination share the budget
+    if per_thread < MIB:
+        return None
     n = per_thread // 8  # float64 elements per buffer
 
     try:

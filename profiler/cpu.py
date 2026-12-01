@@ -122,6 +122,13 @@ def detect_cpu() -> CPUInfo:
     # psutil gives portable, reliable core counts and (sometimes) frequency.
     physical = psutil.cpu_count(logical=False)
     logical = psutil.cpu_count(logical=True)
+    try:
+        allowed = len(psutil.Process().cpu_affinity())
+    except (AttributeError, OSError, psutil.Error):
+        allowed = 0
+    if allowed:
+        logical = min(logical or allowed, allowed)
+        physical = min(physical or allowed, allowed)
     if base is None or boost is None:
         try:
             freq = psutil.cpu_freq()
