@@ -17,6 +17,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import platform
+
+import psutil
 
 # topic → (description, [(label, argv), …]). argv lists, never shell strings:
 # there is no shell to inject into.
@@ -38,6 +41,13 @@ REPORTS: dict[str, tuple[str, list[tuple[str, list[str]]]]] = {
     "disk": ("Filesystem use, partitions and mount points", [
         ("df", ["df", "-h", "-x", "tmpfs", "-x", "devtmpfs"]),
         ("lsblk", ["lsblk", "-o", "NAME,SIZE,FSTYPE,MOUNTPOINT,MODEL"]),
+    ]),
+    "audio": ("Audio endpoints and their current routing", [
+        ("devices", ["wpctl", "status"]),
+        ("outputs", ["pactl", "list", "short", "sinks"]),
+    ]),
+    "camera": ("Camera devices visible to the system", [
+        ("video devices", ["v4l2-ctl", "--list-devices"]),
     ]),
     "display": ("Display modes and graphics drivers", [
         ("modes", ["xrandr", "--current"]),
@@ -121,6 +131,14 @@ def _summary(topic: str) -> str:
     answer here removes the ambiguity instead of hoping the model resolves it.
     """
     try:
+        if topic == "overview":
+            return f"{platform.system()} {platform.release()} on {platform.machine()}, {psutil.cpu_count()} logical CPUs."
+        if topic == "network":
+            devices = psutil.net_if_stats()
+            return "Active interfaces: " + ", ".join(name for name, info in devices.items() if info.isup)
+        if topic == "camera" and Path("/sys/class/video4linux").is_dir():
+            return "Detected video endpoints: " + (", ".join(sorted(
+                p.name for p in Path("/sys/class/video4linux").glob("video*"))) or "none")
         if topic == "display":
             connected = []
             for status in sorted(Path("/sys/class/drm").glob("card*-*/status")):
@@ -132,15 +150,11 @@ def _summary(topic: str) -> str:
             if connected:
                 return "Connected display connectors reported by the kernel: " + ", ".join(connected)
         if topic == "battery":
-            import psutil
-
             battery = psutil.sensors_battery()
             if battery is not None:
                 supply = {True: "on AC power", False: "on battery"}.get(battery.power_plugged, "power source unknown")
                 return f"Battery charge {battery.percent:.0f}%, {supply}."
         if topic == "memory":
-            import psutil
-
             memory = psutil.virtual_memory()
             swap = psutil.swap_memory()
             return (f"SUMMARY: {memory.available / 2**30:.1f} GiB of "
@@ -151,13 +165,15 @@ def _summary(topic: str) -> str:
         if topic == "disk":
             import shutil
 
-            usage = shutil.disk_usage("/")
-            return (f"SUMMARY: / has {usage.free / 2**30:.0f} GiB free of "
+            usage = shutil.disk_usage(Path.home().anchor)
+            return (f"SUMMARY: {Path.home().anchor} has {usage.free / 2**30:.0f} GiB free of "
                     f"{usage.total / 2**30:.0f} GiB "
                     f"({usage.used / usage.total * 100:.0f}% used).")
         if topic == "cpu":
             import os
 
+            if not hasattr(os, "getloadavg"):
+                return f"CPU utilization {psutil.cpu_percent(interval=0.1):.0f}% across {os.cpu_count()} logical CPUs."
             load = os.getloadavg()
             return (f"SUMMARY: load average {load[0]:.2f} over 1 minute across "
                     f"{os.cpu_count()} logical CPUs.")
@@ -173,6 +189,31 @@ def collect(topic: str, executor) -> str:
         return (f"Unknown topic '{topic}'. Available topics:\n{describe_topics()}")
 
     _description, commands = entry
+    system = platform.system()
+    if system != "Linux":
+        native = {
+            "Darwin": {
+                "audio": ["system_profiler", "SPAudioDataType"],
+                "camera": ["system_profiler", "SPCameraDataType"],
+                "display": ["system_profiler", "SPDisplaysDataType"],
+                "gpu": ["system_profiler", "SPDisplaysDataType"],
+                "battery": ["pmset", "-g", "batt"],
+                "processes": ["ps", "-A", "-o", "pid,pcpu,comm"],
+                "wifi": ["networksetup", "-listallhardwareports"],
+            },
+            "Windows": {
+                "audio": ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                          "Get-CimInstance Win32_SoundDevice | Select-Object Name,Status"],
+                "camera": ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                           "Get-PnpDevice -PresentOnly -Class Camera | Select-Object FriendlyName,Status"],
+                "display": ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                            "Get-CimInstance Win32_VideoController | Select-Object Name,CurrentRefreshRate,DriverVersion"],
+                "wifi": ["netsh.exe", "wlan", "show", "interfaces"],
+                "processes": ["tasklist.exe", "/FO", "TABLE"],
+                "gpu": ["nvidia-smi"],
+            },
+        }.get(system, {}).get(topic)
+        commands = [(topic, native)] if native else []
     cap = _LINE_CAPS.get(topic)
     sections: list[str] = []
     summary = _summary(topic)

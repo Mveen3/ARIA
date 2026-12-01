@@ -341,12 +341,17 @@ def render_results(hits: list[SearchHit]) -> str:
 # Public troubleshooting material is evidence for a diagnosis. Discard excerpts
 # prescribing privileged changes that require a verified machine-specific cause.
 _SYSTEM_CHANGE = re.compile(
+    r"\b(?:disabl(?:e|ing)|delet(?:e|ing)|remov(?:e|ing)|chang(?:e|ing)|reset(?:ting)?|flush(?:ing)?)"
+    r"\s+(?:[\w-]+\s+){0,4}(?:gateway|routes?|routing table|firewall|secure boot)\b|"
+    r"\b(?:install|reinstall|upgrade|downgrade|roll back|uninstall|update|replace)\s+"
+    r"(?:[\w-]+\s+){0,5}(?:drivers?|firmware|operating system|kernel|bios|packages?)\b|"
     r"\b(?:apt(?:-get)?|dnf|pip|pacman)\s+(?:install|remove|upgrade)\b|"
     r"\b(?:grub_cmdline|modprobe|initramfs|i915\.\w+|nomodeset|update-grub|"
     r"linux-(?:generic|image|headers)-|flash (?:the )?(?:bios|firmware))|"
     r"\b(?:upgrade|downgrade|reinstall|uninstall|replace|roll back|install|update)"
     r"\s+(?:the |your |a |an |graphics |display |gpu |new |latest )*"
     r"(?:kernel|firmware|bios|drivers?)\b|"
+    r"\b(?:update|upgrade|reinstall|roll back) (?:it|them|the system|your system|the operating system)\b|"
     r"\b(?:driver|kernel|firmware|bios)\b[^.!?\n]{0,55}\b(?:and|then)\s+"
     r"(?:update|upgrade|reinstall|replace|roll back)\b", re.I)
 
@@ -367,10 +372,10 @@ def research(query: str, *, limit: int = 3) -> str:
 
     # A vendor- or release-specific workaround is poor evidence for a generic
     # symptom. Match applicability locally before a small model sees the text.
-    platform_detail = re.compile(r"\b(?:intel|nvidia|amd|samsung|lenovo|dell|asus|hp|"
+    platform_detail = re.compile(r"\b(?:intel|nvidia|amd|samsung|lenovo|dell|asus|hp|msi|imac|packardbell|logitech|realtek|thinkpad|"
                                  r"macbook|windows|ubuntu \d+(?:\.\d+)?|i915|\d{2}\.\d{2})\b", re.I)
     symptom = re.search(r"\b(?:flicker\w*|disconnect\w*|crash\w*|overheat\w*|freez\w*|"
-                        r"stutter\w*|fail\w*|broken|not working)\b", query, re.I)
+                        r"stutter\w*|fail\w*|broken|not working|not detected|no sound)\b", query, re.I)
     evidence = []
     for hit in sorted(hits, key=lambda h: overlap(h.title + " " + h.snippet), reverse=True):
         qualifiers = platform_detail.findall(hit.title)

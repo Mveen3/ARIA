@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+import platform
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 import time
@@ -94,18 +95,21 @@ _STOP = ("</tool_call>", "<|im_end|>")
 # the work instead of the work. With the output already in the prompt, the worst
 # case is a well-grounded answer.
 _STATE_TOPICS: tuple[tuple[re.Pattern, str], ...] = (
+    (re.compile(r"\b(webcam|camera)\b", re.I), "camera"),
+    (re.compile(r"\b(headphones?|speakers?|audio|sound|microphone)\b", re.I), "audio"),
     (re.compile(r"\b(display|screen|monitor|flicker\w*)\b", re.I), "display"),
     (re.compile(r"\b(disk|storage|space|df|partition|full|ssd|drive)\b", re.IGNORECASE), "disk"),
     (re.compile(r"\b(ram|memory|swap|oom|leak)\b", re.IGNORECASE), "memory"),
     (re.compile(r"\b(cpu|processor|core|load|slow|throttl)\b", re.IGNORECASE), "cpu"),
     (re.compile(r"\b(gpu|nvidia|graphics|vram|cuda|driver)\b", re.IGNORECASE), "gpu"),
+    (re.compile(r"\b(wifi|wi-fi|wireless)\b", re.I), "wifi"),
     (re.compile(r"\b(network|wifi|wi-?fi|internet|dns|ip|ethernet|connect)\b", re.IGNORECASE),
      "network"),
     (re.compile(r"\b(service|daemon|systemd|unit|failed|start(ed|up)?)\b", re.IGNORECASE),
      "services"),
     (re.compile(r"\b(log|error|crash|journal|dmesg|boot)\b", re.IGNORECASE), "logs"),
     (re.compile(r"\b(battery|power|charge|charging)\b", re.IGNORECASE), "battery"),
-    (re.compile(r"\b(temperature|thermal|fan|hot|heat|overheat)\b", re.IGNORECASE), "temperature"),
+    (re.compile(r"\b(temperature|thermal|fan|hot|heat|overheat\w*)\b", re.IGNORECASE), "temperature"),
     (re.compile(r"\b(process(es)?|top|cpu hog|task manager|pid)\b", re.IGNORECASE), "processes"),
     (re.compile(r"\b(package|apt|dpkg|snap|install(ed)?|update|upgrade)\b", re.IGNORECASE),
      "packages"),
@@ -372,7 +376,7 @@ class Orchestrator:
         terms = web_policy.public_query(query) if self._tools.get("web_search") else ""
         needs_review = (not terms and self._tools.get("web_search") and
                         not _FILE_REQUEST.search(query) and not _CONVERSATIONAL.search(query)
-                        and not _SELF_CONTAINED.search(query)
+                        and not _ABOUT_ARIA.search(query) and not _SELF_CONTAINED.search(query)
                         and not _has_no_subject(query) and web_policy.reviewable_question(query))
         if terms or needs_review:
             permitted = bool(terms) or self._tools.approve_search(query)
@@ -429,6 +433,15 @@ class Orchestrator:
             call = _parse_tool_call(text)
             if call is None:
                 answer = text.strip()
+                uncertain = re.search(r"\b(?:i (?:do not|don't) know|i(?: am|'m) (?:unsure|not sure)|"
+                                      r"i (?:lack|do not have|don't have) (?:enough |reliable )?information)\b",
+                                      answer, re.I)
+                if (uncertain and not steps and not sources and not state_block and not offline
+                        and self._tools.get("web_search") and web_policy.reviewable_topic(query)
+                        and not _CONVERSATIONAL.search(query) and not _FILE_REQUEST.search(query)
+                        and self._tools.approve_search(query)):
+                    yield from self._research_turn(query, query, history, system_extra, permitted=True)
+                    return
                 malformed = "<tool_call>" in text or not answer
                 correction = self._correction_for(query, answer, steps, has_state=bool(state_block))
                 if malformed:
@@ -486,6 +499,14 @@ class Orchestrator:
                 # Public text gets a synthesis pass with no execution privileges.
                 answer = self._forced_conclusion(prefix, query, exchanges, history,
                                                  closing=_RESEARCH_INSTRUCTION)
+                evidence = result.content if result.ok else ""
+                if name == "web_fetch" and evidence:
+                    evidence = web_tools.render_results([web_tools.SearchHit(
+                        "Reviewed page", args["url"], evidence, "web")])
+                answer = _strip_source_footer(answer)
+                if _unsupported_research(answer, evidence, topic):
+                    answer = _conservative_answer(topic, bool(evidence))
+                answer = _with_source_links(answer, evidence)
                 if self._cancelled:
                     stopped = "cancelled"
                     yield {"type": "cancelled", "step": step_i}
@@ -528,8 +549,11 @@ class Orchestrator:
         if state:
             system += "\nLocal diagnostics:\n" + _plain_data(state)
         if topic:
+            system += f"\nOperating system: {platform.system()}. Only suggest steps appropriate for this OS."
             system += ("\nGive two reversible checks in under 100 words. Distinguish possible causes from "
                        "confirmed findings. Omit privileged commands and system changes.")
+        if topic in _TRIAGE:
+            system += "\nStart with this device comparison before proposing any changes: " + _TRIAGE[topic]
         if topic == "display":
             system += ("\nFor flicker, compare the built-in display with an external monitor if available, "
                        "or compare before and after login. Explain what the comparison can narrow down. "
@@ -602,9 +626,7 @@ class Orchestrator:
             if ok:
                 # Make the original URLs available even on small models which
                 # cite only the source number.
-                links = re.findall(r"^\[(\d+)\] [^\n]+\n    (https?://[^\s]+)", observation, re.M)
-                if links:
-                    answer += "\n\nSources checked\n" + "\n".join(f"[{i}] {url}" for i, url in links)
+                answer = _with_source_links(answer, observation)
             steps.append(AgentStep(1, "final", thought=answer))
             yield {"type": "final", "answer": answer, "step": 1}
             stopped = "final"
@@ -884,6 +906,11 @@ def _explicit_tool(query: str) -> tuple[str, dict] | None:
     command = re.fullmatch(r"(?:please )?(?:run|execute)(?: the (?:shell )?command)?\s+`([^`\n]+)`[.!]?", query.strip(), re.I)
     if command:
         return "run_shell", {"command": command[1]}
+    report = re.fullmatch(r"(?:please )?(?:show|check|get)(?: me)?(?: my| the)? "
+                          r"(battery|memory|disk|cpu|gpu|display|network|wifi|temperature|audio|camera)"
+                          r"(?: status| usage| report| health)?[.!?]?", query.strip(), re.I)
+    if report:
+        return "system_report", {"topic": report[1].lower()}
     request = re.fullmatch(r"(?:please )?(read|list)(?: the (?:file|directory|folder))?\s+"
                            r'(?:`([^`\n]+)`|"([^"\n]+)"|((?:[~/]|\.{1,2}/)[^\s]+))',
                            query.strip(), re.I)
@@ -1071,16 +1098,65 @@ def _strip_source_footer(text: str) -> str:
     return re.split(r"\n+\s*(?:#+\s*|\*\*)?(?:web )?sources checked\b", text, maxsplit=1, flags=re.I)[0].strip()
 
 
+def _with_source_links(answer: str, observation: str) -> str:
+    links = re.findall(r"^\[(\d+)\] [^\n]+\n    (https?://[^\s]+)", observation, re.M)
+    if not links:
+        return answer
+    return answer + "\n\nSources checked\n" + "\n".join(f"[{i}] {url}" for i, url in links)
+
+
 def _unsupported_research(answer: str, evidence: str, topic: str) -> bool:
     if not answer or _parse_tool_call(answer) or "<tool_call>" in answer:
         return True
+    # A symptom alone does not establish that changing a service or routing is
+    # appropriate. Keep the initial diagnostic turn observational.
+    if topic and re.search(r"\b(?:disabl(?:e|ing)|reconfigur(?:e|ing)|restart(?:ing)?|"
+                           r"uninstall(?:ing)?|reinstall(?:ing)?)\b", answer, re.I):
+        return True
     if topic and (web_tools.proposes_system_change(answer) or re.search(r"\bsudo\s+\w", answer)):
         return True
-    links = re.findall(r"https?://[^\s)\]>]+", answer)
-    if any(link.rstrip(".,") not in evidence for link in links):
+    other_platforms = {"Linux": r"Device Manager|Windows|PowerShell|macOS|System Preferences",
+                       "Darwin": r"Device Manager|Windows|PowerShell|Ubuntu|apt-get",
+                       "Windows": r"macOS|Ubuntu|apt-get|systemctl|xrandr"}
+    foreign = other_platforms.get(platform.system())
+    if topic and foreign and re.search(r"\b(?:" + foreign + r")\b", answer, re.I):
         return True
-    citations = set(re.findall(r"\[(\d+)\]", answer))
-    return bool(citations.difference(re.findall(r"^\[(\d+)\] ", evidence, re.M)))
+    sources = {number: (url, excerpt) for number, url, excerpt in re.findall(
+        r"^\[(\d+)\] [^\n]*\n    (https?://\S+)(?:\n    ([^\n]+))?", evidence, re.M)}
+    links = re.findall(r"https?://[^\s)\]>]+", answer)
+    urls = {url for url, _ in sources.values()}
+    if any(link.rstrip(".,") not in urls for link in links):
+        return True
+    # Verify checkable details against the passage cited for that sentence.
+    for claim in re.split(r"\n|(?<=[.!?])\s+(?!\[\d+\])", answer):
+        refs = re.findall(r"\[(\d+)\]", claim)
+        if not refs:
+            continue
+        if any(ref not in sources for ref in refs):
+            return True
+        passage = " ".join(sources[ref][1] for ref in refs).casefold()
+        claim = re.sub(r"^\s*\d+[.)]\s+|\[\d+\]|https?://\S+", "", claim)
+        details = re.findall(r'["“]([^"”]{4,})["”]', claim)
+        quantities = r"(?<![\w.])\d+(?:\.\d+)*(?:\s?(?:%|Hz|GHz|GiB|GB|ms|seconds|minutes))?(?!\w)"
+        if any(detail.casefold() not in passage for detail in details):
+            return True
+        canon = lambda value: re.sub(r"\s+", "", value.casefold())
+        values = {canon(v) for v in re.findall(quantities, passage, re.I)}
+        if any(canon(v) not in values for v in re.findall(quantities, claim, re.I)):
+            return True
+    return False
+
+
+_TRIAGE = {
+    "wifi": "Compare another device on the same network and this laptop on a different network. "
+            "A failure limited to one pairing points to different causes than a failure on every network.",
+    "camera": "Check the privacy shutter and app camera permission. Try another local camera app. "
+              "An image in one app narrows the problem to permissions or device selection in the other.",
+    "audio": "Check the selected input or output and mute state in sound settings. Compare a second app "
+             "and a second headset to distinguish app routing from a device issue.",
+    "temperature": "Check the CPU load at idle and during the slowdown, and check whether the vents are "
+                   "obstructed. Stop the workload if the laptop is too hot to use.",
+}
 
 
 def _conservative_answer(topic: str, evidence_found: bool) -> str:
@@ -1088,6 +1164,8 @@ def _conservative_answer(topic: str, evidence_found: bool) -> str:
         return ("The cause of the flicker is still unconfirmed. Compare the built-in screen and an external "
                 "monitor if one is available. Check whether it also flickers before login and whether it "
                 "changes on battery versus AC power. Those observations help narrow down the next check.")
+    if topic in _TRIAGE:
+        return "The cause is still uncertain. " + _TRIAGE[topic]
     detail = ("The public sources did not establish a reliable answer." if evidence_found
               else "I could not verify this against relevant public sources.")
     return detail + (" What exact symptom or error do you see, and when did it start?" if topic else

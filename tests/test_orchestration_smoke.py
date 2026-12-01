@@ -639,3 +639,62 @@ def test_declined_tool_is_not_retried_by_model(tmp_path):
     result = orch.run("create a demo file")
     assert "declined" in result.answer and len(approvals) == 1
     orch.close()
+
+
+def test_specific_unknown_subject_gets_exact_preview():
+    from orchestration.web_policy import public_query, reviewable_question
+
+    question = "Explain Python's Zarr codec"
+    assert not public_query(question) and reviewable_question(question)
+    assert public_query("My webcam is not detected") == "webcam not detected"
+    assert not reviewable_question("Explain my private notes")
+
+
+def test_cited_details_must_match_the_specific_passage():
+    from orchestration.orchestrator import _unsupported_research
+
+    evidence = "[1] Spec\n    https://example.org/spec\n    Panel supports 75 Hz.\n[2] Other\n    https://example.org/other\n    Panel supports 90 Hz."
+    assert not _unsupported_research("Panel supports 75 Hz [1].", evidence, "")
+    assert _unsupported_research("Panel supports 90 Hz [1].", evidence, "")
+    assert _unsupported_research("See https://example.org/sp", evidence, "")
+    assert _unsupported_research('It says "panel is broken" [2].', evidence, "")
+
+
+def test_uncertain_local_answer_offers_reviewed_research(tmp_path, monkeypatch):
+    from orchestration import web_tools
+    searches = []
+    monkeypatch.setattr(web_tools, "research", lambda q: searches.append(q) or "No relevant public excerpts.")
+    registry, _ = _registry(tmp_path, approve=lambda *args: True)
+    orch = Orchestrator(_FakeGateway(["I don't know.", "A historical writing system."]), registry,
+                        ground_with_retrieval=False)
+    try:
+        result = orch.run("Linear Elamite decipherment")
+        assert searches == ["Linear Elamite decipherment"] and result.task_profile == "public-research"
+    finally:
+        orch.close()
+
+
+@pytest.mark.parametrize("system,topic,program", [
+    ("Darwin", "display", "system_profiler"), ("Windows", "wifi", "netsh.exe"),
+    ("Windows", "camera", "powershell.exe"), ("Linux", "audio", "wpctl"),
+])
+def test_native_report_uses_platform_command(system, topic, program, monkeypatch):
+    from orchestration import system_tools
+    from orchestration.executor import ExecResult
+
+    called = []
+    class Reports:
+        def run_report(self, argv, *, timeout_s):
+            called.append(argv[0])
+            return ExecResult(True, 0, "sample", "")
+    monkeypatch.setattr(system_tools.platform, "system", lambda: system)
+    assert "sample" in system_tools.collect(topic, Reports())
+    assert called[0] == program
+
+
+def test_troubleshooting_filters_unmatched_platform_and_driver_advice(monkeypatch):
+    from orchestration import orchestrator
+    monkeypatch.setattr(orchestrator.platform, "system", lambda: "Linux")
+    for suggestion in ("Try restarting NetworkManager.", "Disable your default gateway.", "Update your WiFi adapter driver.", "Check the driver version. If needed, update it.",
+                       "Pair the headphones in Windows using the vendor utility."):
+        assert orchestrator._unsupported_research(suggestion, "", "wifi")

@@ -71,7 +71,10 @@ class Executor:
     def run_shell(self, command: str, *, cwd: str | Path | None = None,
                   timeout_s: int | None = None) -> ExecResult:
         """Run a shell command with the user's own environment and permissions."""
-        return self._spawn(["/bin/bash", "-lc", command], cwd=cwd, timeout_s=timeout_s)
+        shell = "/bin/bash" if os.name == "posix" else shutil.which("bash")
+        if not shell:
+            return ExecResult(False, None, "", "", error="Shell commands require Bash. Python and native reports are available.")
+        return self._spawn([shell, "-lc", command], cwd=cwd, timeout_s=timeout_s)
 
     def run_report(self, argv: list[str], *, timeout_s: int) -> ExecResult:
         """Run a fixed local diagnostic without starting a login shell."""
@@ -97,7 +100,8 @@ class Executor:
                 # Its own process group, so a timeout kills the children too —
                 # a shell pipeline that outlives its parent is exactly the kind
                 # of runaway this has to be able to stop.
-                start_new_session=True,
+                start_new_session=(os.name == "posix"),
+                errors="replace",
             )
         except OSError as exc:
             return ExecResult(False, None, "", "", error=f"could not start: {exc}")
@@ -123,6 +127,21 @@ class Executor:
 
     @staticmethod
     def _kill_group(proc: subprocess.Popen) -> None:
+        if os.name == "nt":
+            import psutil
+
+            try:
+                parent = psutil.Process(proc.pid)
+                children = parent.children(recursive=True)
+                parent.kill()
+                for child in children:
+                    try:
+                        child.kill()
+                    except psutil.NoSuchProcess:
+                        pass
+            except psutil.NoSuchProcess:
+                pass
+            return
         try:
             os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
             time.sleep(0.5)

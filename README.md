@@ -347,14 +347,20 @@ prompt, and nothing to configure wrongly.
 
 Setup downloads model files from Hugging Face and verifies their pinned SHA-256 hashes. During an automatic lookup, a search provider sees a short query assembled from a fixed public vocabulary and the connection’s IP address. ARIA may open public result pages. File excerpts, diagnostic output and conversation history stay in local inference.
 
-For wider public topics or a model-proposed lookup, ARIA shows the exact search text or URL for approval. Use `--offline` with `run` or `chat` to disable the web tools. Shell commands and Python you explicitly approve still run with your account’s permissions, including its network access.
+If the local model expresses uncertainty about a standalone public subject, ARIA can offer a search of the original question. For wider public topics or a model-proposed lookup, ARIA shows the exact search text or URL for approval. Use `--offline` with `run` or `chat` to disable the web tools. Shell commands and Python you explicitly approve still run with your account’s permissions, including its network access.
 
 ## Development
 
 ```bash
 python -m pytest tests/ -q      # the test suite
 python cli.py setup -v          # verbose setup
+python -m benchmark.answer_quality         # local model, eight controlled evidence checks
+python -m benchmark.answer_quality --live  # also search five public troubleshooting questions
 ```
+
+The controlled check changes a numerical fact between paired source excerpts and checks the answer, units, and source link. The live check exercises display, Wi-Fi, audio, temperature, and camera questions using the configured model and current public search results. Its checks cover tool routing, an actionable first check, and specified unsafe recommendations. Both commands print the answers for human review.
+
+Linux is the tested host. On Windows and macOS, diagnostics use portable system metrics and native commands where available. Shell execution requires Bash. Individual report availability depends on the OS and installed utilities.
 
 Everything setup decides is written to `data/setup.json`. Set `ARIA_HOME` to
 relocate `data/`.

@@ -1,0 +1,32 @@
+name: Native diagnostics and tools
+on:
+  push:
+    paths:
+      - 'orchestration/**'
+      - 'interface/**'
+      - 'tests/test_native_smoke.py'
+      - '.github/workflows/native-smoke.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          activate-environment: ml
+          python-version: '3.12'
+          channels: conda-forge
+          miniforge-version: latest
+      - run: conda install -y numpy psutil pytest
+      - run: python -m pytest -q tests/test_native_smoke.py tests/test_interface_smoke.py
